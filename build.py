@@ -39,6 +39,7 @@ AA_PROVIDERS_URL = "https://artificialanalysis.ai/leaderboards/providers"
 SLOPALYTICS_URL = "https://slopalytics.com/data/t3-usage.json"
 WATCH_URLS = {
     "aa": "https://artificialanalysis.ai/models",
+    "aa_releases": "https://artificialanalysis.ai/models/releases",
     "aa_providers": AA_PROVIDERS_URL,
     "epoch": EPOCH_URL + "eci_scores.csv",
     "epoch_cyber": EPOCH_URL + "cyber/eci_scores.csv",
@@ -92,8 +93,8 @@ COLUMNS = {
         ttfa        s-  headline.timeToFirstAnswerToken               First answer
     """,
     "Coding": """
-        fc20        %   frontierCode20                                FrontierCode 2.0
-        fc          %   frontierCode                                  FrontierCode
+        fc20        %   frontiercode20                                FrontierCode 2.0
+        fc          %   frontiercode                                  FrontierCode
         livecode    %   livecodebench                                 LiveCodeBench
     """,
     "Agentic": """
@@ -101,7 +102,7 @@ COLUMNS = {
         tb40        %   terminalBench40                               Terminal-Bench 4.0
         tb21        %   terminalBench21                               Terminal-Bench 2.1
         tb_hard     %   terminalbenchHard                             Terminal-Bench Hard
-        automation  %   automationBenchPartialScore                   AutomationBench
+        automation  %   automationbenchPartialScore                   AutomationBench
         tau_bank    %   tauBanking                                    Tau Banking
         tau2        %   tau2                                          Tau2
         itbench     %   itBenchSre                                    ITBench SRE
@@ -143,14 +144,14 @@ COLUMNS = {
     """,
     "Behavior": """
         ifbench     %   ifbench                                       IFBench
-        pers_expr   n   personalityBench.indexScores.expressiveness   AA-PersonalityBench Expressiveness
-        pers_org    n   personalityBench.indexScores.organization     AA-PersonalityBench Organization
-        pers_info   n   personalityBench.indexScores.informativeness  AA-PersonalityBench Informativeness
-        pers_trans  n   personalityBench.indexScores.transparency     AA-PersonalityBench Transparency
-        pers_warm   n   personalityBench.indexScores.warmth           AA-PersonalityBench Warmth
-        pers_conv   n   personalityBench.indexScores.conviction       AA-PersonalityBench Conviction
-        pers_imag   n   personalityBench.indexScores.imagination      AA-PersonalityBench Imagination
-        pers_slop   n-  personalityBench.indexScores.slop             AA-PersonalityBench Slop
+        pers_expr   n   personalitybench.indexScores.expressiveness   AA-PersonalityBench Expressiveness
+        pers_org    n   personalitybench.indexScores.organization     AA-PersonalityBench Organization
+        pers_info   n   personalitybench.indexScores.informativeness  AA-PersonalityBench Informativeness
+        pers_trans  n   personalitybench.indexScores.transparency     AA-PersonalityBench Transparency
+        pers_warm   n   personalitybench.indexScores.warmth           AA-PersonalityBench Warmth
+        pers_conv   n   personalitybench.indexScores.conviction       AA-PersonalityBench Conviction
+        pers_imag   n   personalitybench.indexScores.imagination      AA-PersonalityBench Imagination
+        pers_slop   n-  personalitybench.indexScores.slop             AA-PersonalityBench Slop
     """,
     "Math": """
         aime25      %   aime25                                        AIME 2025
@@ -207,22 +208,52 @@ def model_page(slug):
         return []
 
 
+def fetch_releases(home):
+    """Fetch AA's releases list (moved off /models to /models/releases in Dec 2026)."""
+    try:
+        return array(home, "releases")
+    except ValueError:
+        pass
+    try:
+        return array(fetch("releases"), "releases")
+    except (OSError, ValueError) as error:
+        print(f"releases page unavailable ({error}); falling back to sitemap.xml", file=sys.stderr)
+    sitemap = download("https://artificialanalysis.ai/sitemap.xml").decode("utf-8", "replace")
+    skip = {"recommend", "releases", "comparisons", "multilingual", "caching"}
+    slugs = [
+        s for s in dict.fromkeys(
+            re.findall(r"<loc>https://artificialanalysis\.ai/models/([^/<]+)</loc>", sitemap)
+        )
+        if s not in skip
+    ]
+    if not slugs:
+        raise ValueError("could not find AA releases on /models, /models/releases, or sitemap.xml")
+    return [{"slug": s} for s in slugs]
+
+
 def crawl(models, releases):
-    """Each model page carries full metrics for about 29 models, so fetch pages only
-    until every model variant has been seen: AA keeps the figures of the models it has retired (`deprecated`)
-    and those hold most of what the other sources know, so they are crawled too."""
+    """Each model page carries full metrics for the headline models plus that release's
+    own variants, so fetch pages only until every release variant has been seen: AA keeps
+    the figures of the models it has retired (`deprecated`) and those hold most of what the
+    other sources know, so they are crawled too."""
     found = {m["slug"]: m for m in models}
     tried = set()
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(12) as pool:
         while True:
             seen = {}
             for m in found.values():
-                seen.setdefault(m["release"]["slug"], set()).add(m["name"])
-            todo = [
-                r["slug"] for r in releases
-                if r["slug"] not in tried
-                and (r["slug"] not in seen or set(r.get("modelNames") or []) - seen[r["slug"]])
-            ][:6]
+                rslug = (m.get("release") or {}).get("slug") or m["slug"]
+                seen.setdefault(rslug, set()).add(m["name"])
+            todo = []
+            for r in releases:
+                slug = r["slug"]
+                if slug in tried:
+                    continue
+                names = seen.get(slug) or set()
+                expected = r.get("modelNames")
+                count = r.get("modelCount")
+                if not names or (expected and set(expected) - names) or (isinstance(count, int) and len(names) < count):
+                    todo.append(slug)
             if not todo:
                 print(f"fetched {len(tried)} model pages")
                 return found
@@ -234,7 +265,13 @@ def crawl(models, releases):
 
 def value(model, path, fmt):
     for part in path.split("."):
-        model = model.get(part) if isinstance(model, dict) else None
+        if not isinstance(model, dict):
+            return None
+        if part in model:
+            model = model[part]
+        else:
+            lower = part.lower()
+            model = next((v for k, v in model.items() if k.lower() == lower), None)
     if fmt == "d":
         return model if isinstance(model, str) and model[:1].isdigit() else None
     if isinstance(model, bool) or not isinstance(model, (int, float)):
@@ -1011,7 +1048,7 @@ def update_boards():
 
 def update_aa():
     home = fetch()
-    models, releases = array(home, "initialModels"), array(home, "releases")
+    models, releases = array(home, "initialModels"), fetch_releases(home)
     custom_file = ROOT / "custom-models.json"
     custom = custom_file.read_text("utf-8") if custom_file.exists() else "{}"
     inputs = [models, releases, custom, Path(__file__).read_text("utf-8")]
@@ -1435,8 +1472,13 @@ def main():
     if "--manifest" in sys.argv:
         write_manifest()
         return
-    update_aa()
-    # the other sources must never block an AA update; the last good file of each stays
+    aa_error = None
+    try:
+        update_aa()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError, SystemExit) as error:
+        aa_error = error
+        print(f"::error::AA data not refreshed: {error!r}")
+    # the other sources must never block an AA update, nor be frozen by one; the last good file of each stays
     for name, update in (("mypriors", update_priors), ("Epoch AI", update_epoch),
                          ("ARC and OSWorld", update_boards), ("speeds", update_speeds),
                          ("manifest", write_manifest)):
@@ -1444,6 +1486,8 @@ def main():
             update()
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ZeroDivisionError) as error:
             print(f"::warning::{name} data not refreshed: {error!r}")  # shows on the Actions run
+    if aa_error is not None:
+        sys.exit(2)
 
 
 if __name__ == "__main__":

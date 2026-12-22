@@ -11,6 +11,7 @@
 
 const WATCH = {
   aa: 'https://artificialanalysis.ai/models',
+  aa_releases: 'https://artificialanalysis.ai/models/releases',
   aa_providers: 'https://artificialanalysis.ai/leaderboards/providers',
   epoch: 'https://epoch.ai/data/eci_scores.csv',
   epoch_cyber: 'https://epoch.ai/data/cyber/eci_scores.csv',

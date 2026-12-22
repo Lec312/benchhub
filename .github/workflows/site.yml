@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
     outputs:
       deploy: ${{ steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true }}
     steps:
@@ -35,32 +36,68 @@ jobs:
         run: |
           DATA_FILES="data.js priors.js epoch.js boards.js speeds.js manifest.json"
           BEFORE=$(sha256sum $DATA_FILES 2>/dev/null | sha256sum | cut -d' ' -f1)
-          python3 build.py ${{ (github.event.schedule == '41 6 * * *' || inputs.full == true) && '--force' || '' }}
+          RC=0
+          python3 build.py ${{ (github.event.schedule == '41 6 * * *' || inputs.full == true) && '--force' || '' }} || RC=$?
+          if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then
+            exit "$RC"
+          fi
           AFTER=$(sha256sum $DATA_FILES 2>/dev/null | sha256sum | cut -d' ' -f1)
           HAVE_LIVE=0
           git ls-remote --exit-code --heads origin data-live >/dev/null 2>&1 && HAVE_LIVE=1 || true
-          if [ "$BEFORE" = "$AFTER" ] && [ "$HAVE_LIVE" = "1" ]; then
+          if [ "$BEFORE" != "$AFTER" ] || [ "$HAVE_LIVE" != "1" ]; then
+            # Force-push a single-commit orphan data-live branch: keeps main spotless, .git tiny forever,
+            # prevents GitHub's 60-day cron pause, and publishes CORS:* manifest.json + speeds.js via raw.githubusercontent.com.
+            TMP=$(mktemp -d)
+            cp $DATA_FILES "$TMP/"
+            git -C "$TMP" init -b data-live
+            git -C "$TMP" config user.name aa-bot
+            git -C "$TMP" config user.email aa-bot@users.noreply.github.com
+            git -C "$TMP" add $DATA_FILES
+            git -C "$TMP" commit -m "Update data $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git -C "$TMP" remote add origin "$(git remote get-url origin)"
+            git -C "$TMP" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" push --force origin data-live
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
             echo "No data changes"
-            exit 0
           fi
-          # Force-push a single-commit orphan data-live branch: keeps main spotless, .git tiny forever,
-          # prevents GitHub's 60-day cron pause, and publishes CORS:* manifest.json + speeds.js via raw.githubusercontent.com.
-          TMP=$(mktemp -d)
-          cp $DATA_FILES "$TMP/"
-          git -C "$TMP" init -b data-live
-          git -C "$TMP" config user.name aa-bot
-          git -C "$TMP" config user.email aa-bot@users.noreply.github.com
-          git -C "$TMP" add $DATA_FILES
-          git -C "$TMP" commit -m "Update data $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git -C "$TMP" remote add origin "$(git remote get-url origin)"
-          git -C "$TMP" -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" push --force origin data-live
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ]; then
+            echo "aa_failed=true" >> "$GITHUB_OUTPUT"
+            exit "$RC"
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true
         run: python3 pack.py _site --minify  # hashed, minified files and a service worker; see pack.py
       - if: steps.data.outputs.changed == 'true' || github.event_name == 'push' || inputs.full == true
         uses: actions/upload-pages-artifact@v5
+      - name: Open or update failure alert issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ISSUE=$(gh issue list --repo "${{ github.repository }}" --state open --search 'in:title "Data update failing"' --json number,title --jq 'map(select(.title == "Data update failing"))[0].number // empty')
+          BODY="The scheduled BenchHub data update failed: ${RUN_URL} (event: \`${{ github.event_name }}\`)."
+          if [ -z "$ISSUE" ]; then
+            gh issue create --repo "${{ github.repository }}" --title "Data update failing" --body "$BODY"
+          else
+            LAST=$(gh issue view "$ISSUE" --repo "${{ github.repository }}" --json comments,updatedAt --jq '.updatedAt')
+            LAST_TS=$(date -d "$LAST" +%s 2>/dev/null || echo 0)
+            NOW_TS=$(date -u +%s)
+            if [ $((NOW_TS - LAST_TS)) -ge 43200 ]; then
+              gh issue comment "$ISSUE" --repo "${{ github.repository }}" --body "Still failing: ${RUN_URL}"
+            fi
+          fi
+      - name: Close failure alert issue on recovery
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ISSUE=$(gh issue list --repo "${{ github.repository }}" --state open --search 'in:title "Data update failing"' --json number,title --jq 'map(select(.title == "Data update failing"))[0].number // empty')
+          if [ -n "$ISSUE" ]; then
+            gh issue close "$ISSUE" --repo "${{ github.repository }}" --comment "Recovered: ${RUN_URL}"
+          fi
 
   deploy:
     needs: data
