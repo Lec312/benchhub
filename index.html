@@ -366,12 +366,16 @@ tbody tr.pad:hover td { background: none }
 #cmpbar { display: flex; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--bg) }
 #cmpbar .b { flex: 1; text-align: center; font-weight: 600 }
 #cmpbar .b.primary { background: var(--accent); border-color: var(--accent); color: var(--bg) }
-#locmeas { display: flex; flex-direction: column; gap: 6px; min-width: 0 }
-#locmeas .lm-item { display: flex; flex-direction: column; gap: 3px; padding-bottom: 6px; border-bottom: 1px solid var(--line) }
-#locmeas .row2 > .b { flex: none; padding: 1px 6px }
-#locmeas .row2 > .tps { flex: 0 0 76px }
-#locmeas .lm-note { color: var(--dim); font-size: 11px; overflow-wrap: anywhere }
-#locmeas > .b.boxed { align-self: flex-start }
+#locmeas { display: flex; flex-direction: column }
+#locmeas .lm { display: grid; grid-template-columns: minmax(0, 1fr) auto 22px; align-items: center; column-gap: 8px; padding: 6px 0; border-top: 1px solid var(--line) }
+#locmeas .lm-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#panel #locmeas .lm-tps { display: flex; align-items: center; gap: 6px; padding: 0 }
+#locform #locmeas .lm-tps input[type=number] { width: 76px; text-align: right; font-variant-numeric: tabular-nums }
+#locmeas .timed .lm-tps input { border-color: var(--accent) }
+#locmeas .lm > .b { padding: 1px 6px; color: var(--dim) }
+#locmeas .lm-sub { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 11px }
+#locform #locmeas .lm-sub :is(select, input[type=number]) { flex: none; width: auto; field-sizing: content; padding: 0 4px; font-size: 11px }
+#locform #locmeas .lm-sub input[type=number] { width: 48px }
 .form > .lm-label { align-self: start; padding-top: 4px }
 
 /* table */
@@ -469,14 +473,27 @@ section.scroll { padding: 2px 10px 8px }
 #locform .row2 > select.narrow { flex-basis: 76px }
 #locform .unit { flex: none; color: var(--dim); font-size: 11px; white-space: nowrap }
 #locform .b.unit { padding: 1px 3px }
-.lochead { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px }
-.lochead label { flex: 1 0 auto }
 .lochelp a { color: var(--accent); white-space: nowrap }
-#locsum { color: var(--dim); font-size: 11px; white-space: nowrap; cursor: help }
+#panel #locsum { color: var(--dim); min-height: 1.4em }
+#locform input[type=number] { appearance: textfield; -moz-appearance: textfield }
+#locform input::-webkit-inner-spin-button { display: none }
+.lc-list { max-height: 232px; margin: 4px 0; padding: 4px; border: 1px solid var(--edge); border-radius: 8px }
+.lc-list[hidden] { display: none }
+.lc-list > small { display: block; padding: 6px 8px 2px; color: var(--dim) }
+.lc-list .b { display: flex; justify-content: space-between; gap: 10px; width: 100%; padding: 4px 8px; text-align: left }
+.lc-list .b[aria-selected="true"] { background: var(--hover) }
+.lc-list .b small { flex: none; color: var(--dim) }
+.lc-facts { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: 10px; margin: 4px 0 10px }
+.lc-facts small { display: flex; align-items: center; height: 20px; color: var(--dim) }
+.lc-facts small .b { padding: 0 4px; color: inherit; font-size: inherit }
+.lc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 8px 0 6px; border-top: 1px solid var(--line) }
+.lc-head small { color: var(--dim); text-align: right }
+#locadd { margin: 2px 0 6px }
+#locaskhint { color: var(--dim); line-height: 1.35 }
 .lochelp { grid-column: 1 / -1; margin: -2px 0 2px; color: var(--dim); font-size: 11px; line-height: 1.5 }
 .lochelp code { cursor: copy; padding: 0 3px; border: 1px solid var(--line); border-radius: 3px; font-size: 10.5px; overflow-wrap: anywhere }
-.locask { margin: 6px 0 4px }
-#locpaste { font-size: 11px }
+.locask { margin: 10px 0 4px; padding-top: 10px; border-top: 1px solid var(--line) }
+.locask .b { flex: none }
 #locadv { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 6px }
 #locadv summary { cursor: pointer; font-size: 11.5px; color: var(--dim); user-select: none; margin-bottom: 4px }
 .form { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 10px; padding: 2px 0 8px }
@@ -502,6 +519,7 @@ section.scroll { padding: 2px 10px 8px }
 @media (hover: none) { .labrow > .b:last-child { visibility: visible } }
 #panel footer { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-top: 1px solid var(--line) }
 #panel footer .b { flex: none }
+#panel footer[hidden] { display: none }
 #panel footer small { font-size: 10.5px; line-height: 1.35 }
 #menu { min-width: 210px; max-width: min(320px, 100vw - 16px); padding: 4px }
 #menu > b { display: block; margin-bottom: 3px; padding: 2px 8px 4px; border-bottom: 1px solid var(--line); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
@@ -796,14 +814,26 @@ section.scroll { padding: 2px 10px 8px }
     <small>Sub figures assume you use the whole monthly allowance, so they are the lowest you could pay. ≈ marks a share that is assumed, estimated or early.</small>
   </section>
   <section data-tab="local" id="locform" class="scroll" hidden>
-    <div class="lochead"><label title="Price open-weight models at your local electricity cost and show Local speeds alongside API/Sub on speed charts &amp; Tok/s bars; ≈ marks estimates"><input type="checkbox" data-loc="on"> Price open models on my hardware</label><small id="locsum"></small></div>
-    <div class="form">
-      <span>Rig</span><span class="row2"><select id="locpreset" data-loc="preset" aria-label="GPU or computer"></select><select data-loc="count" class="narrow" aria-label="Number of GPUs" title="Several GPUs are taken to run tensor-parallel (vLLM, SGLang), each added card bringing about ¾ of one card's speed. LM Studio, Ollama and llama.cpp split a model's layers instead, so one reply runs at about one card's speed: lower Speed × in Tuning to match."><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="8">8×</option></select></span>
-      <span>RAM</span><span class="row2"><input type="number" step="16" min="0" data-loc="ram" aria-label="System RAM in GB" title="System memory a model can spill into when it does not fit on the GPU, the way people run gpt-oss-120b on one card. Unified memory (a Mac) has none to spare."><span class="unit">GB system memory</span></span>
-      <span>Power</span><span class="row2"><input type="number" step="0.5" min="0" data-loc="cents" aria-label="Electricity price in US cents per kWh"><button class="b unit" data-act="lochint" data-id="kwh" title="How to find your rate">¢/kWh ⓘ</button><input type="number" step="10" min="0" data-loc="watts" aria-label="Extra watts drawn while generating"><button class="b unit" data-act="lochint" data-id="watts" title="What to enter, and how to measure it">W ⓘ</button></span>
-      <p class="lochelp" data-hint="kwh" hidden>Your bill's total ÷ the kWh it charges for, delivery and taxes included, in US cents. The US average is about 17¢. Look yours up: <a href="https://www.eia.gov/electricity/monthly/epm_table_grapher.php?t=epmt_5_6_a" target="_blank" rel="noopener">US, by state ↗</a> · <a href="https://www.globalpetrolprices.com/electricity_prices/" target="_blank" rel="noopener">by country ↗</a></p>
-      <p class="lochelp" data-hint="watts" hidden>Not your power limit: what the card draws while a reply is generating, minus idle, ÷ 0.9 for the power supply. The presets are typical draws. To measure, run one of these during a long reply and again at idle (click to copy): NVIDIA <code data-act="copycode">nvidia-smi --query-gpu=power.draw --format=csv -lms 500</code> Mac <code data-act="copycode">sudo powermetrics --samplers gpu_power</code> AMD <code data-act="copycode">rocm-smi --showpower</code></p>
-      <span>Precision</span><span class="row2"><select data-loc="prec" aria-label="Precision" title="Best fit runs each model at the highest precision that fits on the GPU beside a 32k context, from Q8 (within noise of full precision) down to the floor picked (any number of bits, with Custom); past that it spills into system RAM. A model that ships smaller (gpt-oss in MXFP4, DeepSeek in FP8) is never priced above its own format. Below 4 bits the hover warns that Artificial Analysis scored the model at full precision.">
+    <label title="Price open-weight models at your local electricity cost and show Local speeds alongside API/Sub on speed charts &amp; Tok/s bars; ≈ marks estimates"><input type="checkbox" data-loc="on"> Price open models on my hardware</label>
+    <div class="row2"><input id="locrig" type="text" role="combobox" aria-expanded="false" aria-controls="locrigs" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type your GPU or Mac: 4090, M4 Max…" aria-label="Your GPU or computer" title="Type any part of the name, or more at once: 2x 4090, 64GB RAM, 15c"><select data-loc="count" class="narrow" aria-label="Number of GPUs" title="Several GPUs are taken to run tensor-parallel (vLLM, SGLang), each added card bringing about ¾ of one card's speed. LM Studio, Ollama and llama.cpp split a model's layers instead, so one reply runs at about one card's speed: lower Speed × under Fine-tune to match."><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="8">8×</option></select><button class="b boxed" data-act="locdetect" title="Read your graphics card's name from this browser. It stays on this page">Detect</button></div>
+    <div id="locrigs" class="lc-list scroll" role="listbox" aria-label="GPUs and computers" hidden></div>
+    <small id="locsum" role="status"></small>
+    <div class="lc-facts">
+      <div><small>RAM</small><span class="row2"><input type="number" step="16" min="0" data-loc="ram" aria-label="System RAM in GB" title="System memory a model can spill into when it does not fit on the GPU, the way people run gpt-oss-120b on one card. Unified memory (a Mac) has none to spare."><span class="unit">GB</span></span></div>
+      <div><small>Power <button class="b" data-act="lochint" data-id="watts" title="What to enter, and how to measure it" aria-label="About power">ⓘ</button></small><span class="row2"><input type="number" step="10" min="0" data-loc="watts" aria-label="Extra watts drawn while generating"><span class="unit">W</span></span></div>
+      <div><small>Electricity <button class="b" data-act="lochint" data-id="kwh" title="How to find your rate" aria-label="About your electricity rate">ⓘ</button></small><span class="row2"><input type="number" step="0.5" min="0" data-loc="cents" aria-label="Electricity price in US cents per kWh"><span class="unit">¢/kWh</span></span></div>
+    </div>
+    <p class="lochelp" data-hint="kwh" hidden>Your bill's total ÷ the kWh it charges for, delivery and taxes included, in US cents. The US average is about 17¢. Look yours up: <a href="https://www.eia.gov/electricity/monthly/epm_table_grapher.php?t=epmt_5_6_a" target="_blank" rel="noopener">US, by state ↗</a> · <a href="https://www.globalpetrolprices.com/electricity_prices/" target="_blank" rel="noopener">by country ↗</a></p>
+    <p class="lochelp" data-hint="watts" hidden>Not your power limit: what the card draws while a reply is generating, minus idle, ÷ 0.9 for the power supply. The presets are typical draws. To measure, run one of these during a long reply and again at idle (click to copy): NVIDIA <code data-act="copycode">nvidia-smi --query-gpu=power.draw --format=csv -lms 500</code> Mac <code data-act="copycode">sudo powermetrics --samplers gpu_power</code> AMD <code data-act="copycode">rocm-smi --showpower</code></p>
+    <div class="lc-head"><b>Speed on your rig</b><small id="loccal"></small></div>
+    <div id="locmeas"></div>
+    <input id="locadd" type="text" role="combobox" aria-expanded="false" aria-controls="locadds" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="+ Add a model you run" aria-label="Add a model you run" title="Pick a model, or type it with its speed: gpt-oss-20b 180">
+    <div id="locadds" class="lc-list scroll" role="listbox" aria-label="Open models" hidden></div>
+    <label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label>
+    <details id="locadv">
+      <summary>Fine-tune <small id="loctune"></small></summary>
+      <div class="form">
+        <span>Precision</span><span class="row2"><select data-loc="prec" aria-label="Precision" title="Best fit runs each model at the highest precision that fits on the GPU beside a 32k context, from Q8 (within noise of full precision) down to the floor picked (any number of bits, with Custom); past that it spills into system RAM. A model that ships smaller (gpt-oss in MXFP4, DeepSeek in FP8) is never priced above its own format. Below 4 bits the hover warns that Artificial Analysis scored the model at full precision.">
         <optgroup label="Best that fits">
           <option value="fit:Q8">Best fit, Q8 only (near-lossless)</option><option value="fit:Q6">Best fit, down to Q6</option><option value="fit:Q5">Best fit, down to Q5</option>
           <option value="fit:Q4">Best fit, down to Q4</option><option value="fit:Q3">Best fit, down to Q3</option><option value="fit:Q2">Best fit, down to Q2</option><option value="fit:Q1">Best fit, down to Q1</option><option value="fit:bits">Best fit, down to custom bits</option>
@@ -815,21 +845,15 @@ section.scroll { padding: 2px 10px 8px }
           <option value="is:AWQ">AWQ / GPTQ 4-bit · 4.25 bits</option><option value="is:Q3">Q3_K_M · 3.91 bits</option><option value="is:Q2">Q2_K · 3.2 bits</option><option value="is:Q1">IQ1_M · 1.75 bits</option><option value="is:bits">Custom bits</option>
         </optgroup>
       </select><input type="number" step="0.1" min="0" data-loc="bits" class="narrow" aria-label="Bits per weight" title="Bits per weight: any number, 0.1 to 32"></span>
-      <span class="lm-label" title="The output tok/s you really get, speculative decoding and all, on each model you run. Each shows as measured, and together they fit this rig's memory speed and its fixed cost per token, which every other estimate then uses: one timing sets the overall speed, two or more of different sizes pin both down">Measured</span><div id="locmeas"></div>
-    </div>
-    <div class="lochead"><label><input type="checkbox" data-loc="fitOnly"> Only show models that fit</label><small id="loccal"></small></div>
-    <div class="row2 locask"><button class="b boxed" data-act="locprompt" title="Copy a prompt that has your own LLM interview you, walk you through measuring your power draw and speed, and answer in one line this box reads">Ask your LLM</button><input id="locpaste" type="text" placeholder="then paste its reply, or type: 5090, 400W, 15c" aria-label="Paste your LLM's reply, or a shorthand such as 5090, 400W, 15c"></div>
-    <details id="locadv">
-      <summary>Tuning</summary>
-      <div class="form">
         <span>VRAM</span><span class="row2"><input type="number" step="1" min="1" data-loc="vram" aria-label="VRAM in GB"><span class="unit">GB in all</span></span>
         <span>Bandwidth</span><span class="row2"><input type="number" step="10" min="10" data-loc="bw" aria-label="Memory bandwidth in GB/s" title="The spec sheet's peak; about 75% of it is taken as reachable"><span class="unit">GB/s, spec sheet</span></span>
         <span>Speed ×</span><span class="row2"><input type="number" step="0.05" min="0" data-loc="spec" aria-label="Speed multiplier" title="Speculative decoding (MTP, EAGLE, a draft model) or a faster engine: 1 when off, 1.3 to 1.8 is typical"><span class="unit">1 = plain decoding</span></span>
         <span>RAM speed</span><span class="row2"><input type="number" step="10" min="10" data-loc="ram_bw" aria-label="System RAM bandwidth in GB/s"><span class="unit">GB/s (dual-channel DDR5 ≈ 80)</span></span>
         <span>Context</span><span class="row2"><input type="number" step="1024" min="0" data-loc="ctx" aria-label="Context length in tokens" title="The context you run with: a model must fit in VRAM with its KV cache for this many tokens beside it, or spill into RAM"><span class="unit">tokens of KV cache kept</span></span>
       </div>
-      <button class="b boxed" data-act="locreset" title="Back to the default RTX 5090 rig; whether Local is on stays as it is">Reset rig</button>
+      <button class="b boxed" data-act="locreset" title="Forget this rig and its speeds, and detect it again; whether Local is on stays as it is">Start over</button>
     </details>
+    <div class="row2 locask"><button class="b boxed" data-act="locprompt" title="Copies a prompt that has your own AI look up your hardware, power and speeds, and answer in one line this panel reads">Let your AI fill this in</button><small id="locaskhint">Copies a prompt. Paste its answer here.</small></div>
   </section>
   <footer>
     <button class="b boxed" data-act="reset">Reset filters</button>

@@ -602,7 +602,6 @@ const gangOf = n => 1 + 0.75 * (n - 1);  // tensor-parallel: each added GPU brin
 // Every open model with a known size, with the spellings a timing may name it by: Artificial Analysis's current ones first, then its
 // retired ones, then those only Epoch AI lists (some are AA's under another name, so a name matches AA's first).
 const squash = s => String(s ?? '').toLowerCase().replace(/[^a-z0-9.]+/g, '');
-const LOCAL_GROUPS = ['Current', 'Retired', 'Only on Epoch AI'];
 let localPool = null;
 function localModels() {
   if (localPool) return localPool;
@@ -629,6 +628,7 @@ function findLocalModel(name) {
 function normLocal(saved) {
   const o = saved && typeof saved === 'object' ? saved : {};
   const l = { ...LOCAL_DEFAULT, ...structuredClone(o) };
+  if (!saved) l.unset = true;  // no rig picked yet: the default stands in until one is found or typed
   if (!Array.isArray(o.meas)) {
     l.meas = [];
     const model = +o.calTps > 0 ? findLocalModel(o.calModel) : '';
@@ -653,6 +653,7 @@ function setMeas(model, tps) {  // a speed typed beside a model in the compariso
 function applyPreset(id, count = L.count) {
   const wasUnified = !!GPU_BY_ID.get(L.preset)?.[5], p = GPU_BY_ID.get(id) ?? GPU_BY_ID.get('custom');
   L.preset = p[0];
+  delete L.unset;
   if (p[0] === 'custom') return;
   L.count = p[5] ? 1 : Math.max(1, +count || 1);
   // unified memory has no RAM to spill into; the RAM a card had comes back with the next card, even by way of Custom
@@ -663,23 +664,55 @@ function applyPreset(id, count = L.count) {
   L.bw = Math.round(p[3] * gangOf(L.count));
   L.watts = Math.round(p[4] * L.count);
 }
-// A preset named in a shorthand such as "5090, 400W, 15c", "2x 4090", "m3 ultra 512gb": the longest name it holds, then the one whose size it gives.
-function presetIn(low) {
-  const keyOf = lbl => lbl.toLowerCase().split(' (')[0].split(' / ')[0].split(' · ')[0].replace(/^(rtx|mac|rx|radeon|arc|geforce) /, '');
-  const sized = lbl => { const gb = lbl.match(/\((\d+) GB\)/)?.[1]; return gb && new RegExp(`\\b${gb}\\s*gb\\b`).test(low) ? 100 : 0; };
-  const hits = GPU_PRESETS.filter(([id, lbl]) => id !== 'custom' && (low.includes(id.replace('_', ' ')) || low.includes(keyOf(lbl))))
-    .map(p => [p, keyOf(p[1]).length + sized(p[1])]);
-  return hits.sort((a, b) => b[1] - a[1])[0]?.[0];
+// What a typed rig holds beside its name: "2x 4090, 64GB RAM, 400W, 15c". A size in GB ranks the matches; every other word must be in the name.
+const RIG_FILLER = /^(nvidia|geforce|amd|radeon|intel|apple|macbook|mac|studio|mini|gpu|card|laptop|with|and|gb|a|my|an|i|have)$/;
+const tokensOf = s => s.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+function rigParts(text) {
+  let rest = text.toLowerCase();
+  const take = pattern => { const m = rest.match(pattern); if (m) rest = rest.replace(m[0], ' '); return m ? +m[1] : undefined; };
+  const ram = take(/(\d+)\s*gb\s*(?:of\s*)?(?:system\s*)?ram\b/), size = take(/\b(\d+)\s*gb\b/), watts = take(/\b(\d+(?:\.\d+)?)\s*w(?:atts?)?\b/);
+  const dollars = take(/\$\s*(0?\.\d+)(?:\s*\/?\s*kwh)?/), cents = dollars ? +(dollars * 100).toFixed(2) : take(/\b(\d+(?:\.\d+)?)\s*(?:¢|c\b|cents?\b)(?:\s*\/?\s*kwh)?/);
+  const count = take(/\b([1-8])\s*[x×]\s*(?=\S)/) ?? take(/(?:^|\s)[x×]\s*([1-8])\b/);
+  return { ram, size, watts, cents, count, words: tokensOf(rest).filter(w => !RIG_FILLER.test(w)) };
+}
+const RIG_INDEX = GPU_PRESETS.filter(p => p[0] !== 'custom').map(p => ({ p, all: tokensOf(p[1].replace(' GB', '') + ' ' + p[0]), squashed: squash(p[1]),
+  key: tokensOf(p[1].split(/ \(| \/ /)[0]).filter(w => !/^(rtx|rx|mac|arc|radeon|pro)$/.test(w)), gb: +p[1].match(/\((\d+) GB\)/)[1] }));
+// The presets that hold every word typed, the one with the least left over first.
+const rigMatches = ({ words, size }) => RIG_INDEX.filter(x => words.every(w => x.all.some(own => own.startsWith(w)) || (w.length > 3 && x.squashed.includes(w))))
+  .map(x => [x.p, words.length ? x.key.reduce((sum, k) => sum + (words.includes(k) ? 0 : words.some(w => k.startsWith(w)) ? 0.3 : 1.1), 0) + words.filter(w => !x.key.some(k => k.startsWith(w))).length - (x.gb === size) * 3 : 0])
+  .sort((a, b) => a[1] - b[1]).map(([p]) => p);
+// The graphics card as this browser names it. Laptop cards share a desktop card's name but not its memory or speed, so they are not taken for one.
+const FOUND = { 'rtx 4070 ti super': 'rtx4070tis', 'rtx 4080 super': 'rtx4080', 'rtx 4070 super': 'rtx4070', 'rtx 4070 ti': 'rtx4070', 'rtx 3090 ti': 'rtx3090', 'rtx 6000 ada': 'a6000', 'rtx a6000': 'a6000amp',
+  'rx 9070': 'rx9070xt', 'arc pro b60': 'arcb60', '8060s': 'strix128', ...Object.fromEntries(['rtx 5090', 'rtx 5080', 'rtx 5070 ti', 'rtx 5070', 'rtx 5060 ti', 'rtx 4090', 'rtx 4080',
+    'rtx 4070', 'rtx 4060 ti', 'rtx 3090', 'rtx 3080', 'rtx 3060', 'rx 7900 xtx', 'rx 7900 xt', 'rx 9070 xt', 'arc b580', 'arc a770'].map(n => [n, n.replace(/ /g, '')])),
+  'rtx pro 6000': 'pro6000', 'rtx pro 5000': 'pro5000' };
+const SIZES_DIFFER = new Set(['rtx5060ti', 'rtx4060ti', 'rtx3080', 'rtx3060', 'arca770', 'strix128']);  // sold with other amounts of memory too
+function cardOf(renderer) {  // { name, ids }: one id is a match, several differ by memory, none is a card not listed; null when the browser hides it
+  const s = String(renderer).replace(/\((?:TM|R)\)/gi, '');
+  if (/or similar/i.test(s)) return null;  // Firefox names a card of the same class
+  const name = s.match(/(?:RTX|GTX) (?:PRO )?A?\d+(?: Ada)?(?: Ti)?(?: SUPER)?(?:(?: Max-Q)?.{0,24}Laptop)?|RX \d+(?: XTX| XT| GRE|M|S)?|Radeon (?:AI )?PRO \w+|Arc (?:Pro )?[AB]\d+M?|Apple M\d+(?: Pro| Max| Ultra)?|\b8060S/i)?.[0];
+  if (!name) return null;
+  const low = name.toLowerCase();
+  if (/^apple/.test(low)) return { name, ids: / (pro|max|ultra)$/.test(low) ? rigMatches(rigParts(low)).filter(p => p[6] === 'Apple').map(p => p[0]) : [] };
+  return { name: low === '8060s' ? 'Ryzen AI Max+' : name, ids: FOUND[low] ? [FOUND[low]] : [] };
+}
+function gpuName() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl', { powerPreference: 'high-performance' }), info = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return name;
+  } catch { return ''; }
 }
 let pasteMisses = [];  // names in the last paste that match no open model
-function parseLocalPaste(raw) {
-  const text = raw.trim();
+function parseRigReply(text) {  // the line of JSON the prompt asks for, wherever it is in the reply
   pasteMisses = [];
-  if (!text) return false;
   const jm = text.match(/\{[\s\S]*\}/);
   if (jm) {
     try {
-      const o = JSON.parse(jm[0]), num = v => v === null || v === '' || !Number.isFinite(+v) || +v < 0 ? undefined : +v;
+      const o = JSON.parse(jm[0]);
+      if (!['vram', 'bw', 'watts', 'kwh', 'measured'].some(k => k in o)) return false;
+      const num = v => v === null || v === '' || !Number.isFinite(+v) || +v < 0 ? undefined : +v;
       const n = Math.max(1, Math.round(num(o.count) || 1)), kwh = num(o.kwh), speed = num(o.speed ?? o.spec);
       if (o.name) L.name = String(o.name).slice(0, 60);
       L.count = n;
@@ -710,20 +743,10 @@ function parseLocalPaste(raw) {
         const { q, bits } = measQuant(t.quant ?? t.q ?? t.format ?? t.bits);
         L.meas = [...L.meas.filter(e => e.model !== model), { model, q, bits: bits ?? (+L.bits || 4), tps }];
       }
-      L.preset = 'custom'; L.on = true;
+      L.preset = 'custom'; L.on = true; delete L.unset;
       return true;
     } catch {}
   }
-  // Shorthand like "5090, 400W, 15c" or "2x 4090 18c"
-  const low = text.toLowerCase();
-  const cnt = +(low.match(/\b([1-8])\s*[x×]\b/)?.[1] || low.match(/\b[x×]\s*([1-8])\b/)?.[1] || 1);
-  const match = presetIn(low);
-  if (match) { applyPreset(match[0], cnt); Object.assign(L, { meas: [], spec: 1 }); }
-  const wm = low.match(/(\d+(?:\.\d+)?)\s*w\b/);
-  const cm = low.match(/(\d+(?:\.\d+)?)\s*(?:c|¢|cents?)\b/) || low.match(/\$\s*(0?\.\d+)/);
-  if (wm) { L.watts = +wm[1]; if (!match) L.preset = 'custom'; }
-  if (cm) L.cents = cm[0].startsWith('$') ? +(+cm[1] * 100).toFixed(2) : +cm[1];
-  if (match || wm || cm) { L.on = true; return true; }
   return false;
 }
 // How one model runs on the rig, from first principles: the format it gets, where its weights sit, and the three parts of a decode step:
@@ -910,18 +933,14 @@ function applySpeeds() {
   }
 }
 
-let localFitCount = 0, localPriced = 0;
 function applyPlans(speedsToo = true) {  // false when only the plans have changed
   dataVersion++;
   searchText.clear();
   for (const p of presence.values()) for (const k of p.bits.keys()) if (!FIXED.has(k)) p.bits.delete(k);
   cellCache = new WeakMap();
   if (speedsToo) applySpeeds();
-  localFitCount = localPriced = 0;
   fitLocal();
-  let nth = 0;
   for (const r of [...rows, ...ecis]) {
-    const listed = nth++ < rows.length;
     if (!r._api) {
       r._api = { cost: r.cost, run_cost: r.run_cost, price_out: r.price_out };
       r._own = [];  // the few benchmarks whose cost this row has: going over all 132 for every row was most of a change of plan
@@ -962,7 +981,6 @@ function applyPlans(speedsToo = true) {  // false when only the plans have chang
     r.localFit = !!loc;
     r.localUsed = false;
     if (loc) {
-      if (listed) { localFitCount++; if (loc.cost !== undefined) localPriced++; }
       r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
       r.localMeasured = loc.measured; r.localGb = loc.wGb; r.localRamFrac = loc.ramFrac; r.localFitTps = loc.fitTps;
       if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
@@ -3292,6 +3310,10 @@ const hideAll = () => Object.assign(S, { labs: [], labsOnly: true, hidden: [], c
 function showTab(id) {
   for (const tab of $('ptabs').children) tab.setAttribute('aria-pressed', tab.dataset.id === id);
   for (const part of $('panel').querySelectorAll('section')) part.hidden = part.dataset.tab !== id;
+  setHidden($('panel').querySelector('footer'), id === 'local');  // sources and Reset filters: none of it is about the rig
+  if (id !== 'local') return;
+  speedRows = null; rigSays = '';
+  if (L.unset) detectRig(true); else drawLocal();
 }
 // Enter in the search shows only what it found
 $('modelfind').addEventListener('keydown', e => {
@@ -3320,15 +3342,13 @@ function drawPanel() {
   }).join('');
 }
 function drawLocal() {
-  const sel = $('locpreset');
-  if (sel && !sel.options.length) sel.innerHTML = presetOptions();
   document.querySelectorAll('[data-loc]').forEach(el => {
     const k = el.dataset.loc;
     if (el.type === 'checkbox') el.checked = !!L[k];
     else if (document.activeElement !== el) el.value = L[k] ?? '';
   });
   const unified = !!GPU_BY_ID.get(L.preset)?.[5];
-  document.querySelector('[data-loc="count"]').disabled = unified || L.preset === 'custom';  // a custom rig's VRAM and bandwidth are its totals
+  setHidden(document.querySelector('#locform [data-loc="count"]'), unified || L.preset === 'custom');  // a custom rig's VRAM and bandwidth are its totals
   document.querySelector('[data-loc="ram"]').disabled = unified;
   setHidden(document.querySelector('[data-loc="bits"]'), !L.prec.endsWith('bits'));
   const spec = document.querySelector('[data-loc="spec"]');
@@ -3336,50 +3356,196 @@ function drawLocal() {
   setAttr(spec, 'title', CAL.n > 0 ? 'Your timings already hold any speculative decoding, so this is set aside while there are any'
     : 'Speculative decoding (MTP, EAGLE, a draft model) or a faster engine: 1 when off, 1.3 to 1.8 is typical');
   setText($('locbadge'), L.on ? 'ON' : '');
-  setText($('locsum'), `${localFitCount} fit · ${localPriced} priced per task`);
-  setAttr($('locsum'), 'title', `${localFitCount} of ${rows.filter(r => r.open).length} open models fit ${L.name}. A price per task needs the output tokens a task takes, `
-    + `which Artificial Analysis gives for ${localPriced} of them; the rest get Local $/M and tok/s.`);
-  setText($('loccal'), CAL.note);
+  const rig = $('locrig');
+  if (rig !== document.activeElement) rig.value = L.unset ? '' : L.name;
+  const open = [...models.values()].filter(([r]) => r.open && r.params > 0 && !r.only && !r.old);
+  const fits = open.filter(([r]) => r.localFit).length;
+  setText($('locsum'), [rigSays, L.unset ? `${rigSays ? 'Until then this shows' : 'Type yours above; until then this shows'} an RTX 5090.` : `Runs ${fits} of ${open.length} current open models.`].filter(Boolean).join(' '));
+  const { prec } = L, tune = document.querySelector('#locadv [data-loc="prec"]');
+  setText($('loctune'), prec.endsWith('bits') ? `${prec.startsWith('fit') ? 'Best fit, down to' : 'Every model at'} ${L.bits} bits` : tune.selectedOptions[0]?.textContent ?? '');
+  setText($('loccal'), CAL.n ? `Estimates tuned to your ${CAL.n === 1 ? 'speed' : `${CAL.n} speeds`}` : 'Know yours? Type over it');
   setAttr($('loccal'), 'title', CAL.title);
   drawMeas();
 }
-// Filters → Local → Measured: one row per model timed, and always one to fill in.
-let measModelOpts = '';
+// Filters → Local → Speed on your rig: the models the user timed, then the strongest that run well, each with a speed to type over. The rows
+// hold still while the user types; a new rig, an added or removed model, or opening the tab again picks them afresh.
+let speedRows = null, rigSays = '';
+const localRow = model => models.get(model)?.[0];
+function speedList() {
+  if (speedRows) return speedRows;
+  const timed = [...new Set(L.meas.map(e => e.model))].filter(m => localRow(m)?.params > 0), strong = [], slow = [];
+  for (const [model, [r]] of models) if (r.open && r.localFit && !r.old && !r.only && !timed.includes(model)) (r.local_tps >= 10 ? strong : slow).push(model);
+  return speedRows = [...timed, ...[...strong, ...slow].slice(0, 3)];
+}
 function drawMeas() {
-  const box = $('locmeas');
-  if (!box) return;
-  measModelOpts ||= '<option value="">Pick the model you timed…</option>' + [...Map.groupBy(localModels(), m => LOCAL_GROUPS[m.group])]
-    .map(([group, list]) => `<optgroup label="${group}">${list.map(({ model, r }) => `<option value="${esc(model)}">${esc(r.family)} · ${esc(FMT.b(r.params))}`
-      + `${r.active > 0 && r.active < r.params ? ` A${esc(FMT.b(r.active))}` : ''}</option>`).join('')}</optgroup>`).join('');
-  const qOpts = MEAS_Q.map(([v, lbl]) => `<option value="${v}">${esc(lbl)}</option>`).join('');
-  const list = L.meas.length ? L.meas : [{ model: '', q: 'auto', bits: +L.bits || 4, tps: 0 }];
-  put(box, list.map((_, i) => `<div class="lm-item"><div class="row2">`
-    + `<select data-meas="model" data-i="${i}" aria-label="A model you timed">${measModelOpts}</select>`
-    + `<button class="b" data-act="rmmeas" data-id="${i}" aria-label="Remove this timing" title="Remove">×</button></div><div class="row2">`
-    + `<select data-meas="q" data-i="${i}" aria-label="Its quantization" title="The format you ran it in. Auto: whatever Precision picks for it">${qOpts}</select>`
-    + `<input type="number" step="0.01" min="0.1" data-meas="bits" data-i="${i}" class="narrow" placeholder="bits" aria-label="Its bits per weight">`
-    + `<input type="number" step="1" min="0" data-meas="tps" data-i="${i}" class="tps" placeholder="measured" aria-label="Its measured output tokens per second"><span class="unit">tok/s</span></div>`
-    + `<small class="lm-note" data-i="${i}"></small></div>`).join('')
-    + `<button class="b boxed" data-act="addmeas" title="Each model you time shows its own speed, and together they pin down this rig's speed for every other model">+ Add another model you timed</button>`);
-  const seen = new Set();
-  list.forEach((e, i) => {
-    const field = k => box.querySelector(`[data-meas="${k}"][data-i="${i}"]`);
-    for (const k of ['model', 'q', 'bits', 'tps']) {
-      const el = field(k);
-      if (el !== document.activeElement) el.value = k === 'tps' ? (e.tps > 0 ? e.tps : '') : e[k];
-    }
-    setHidden(field('bits'), e.q !== 'bits');
-    const r = models.get(e.model)?.[0], dup = seen.has(e.model);
-    if (e.model) seen.add(e.model);
-    const pred = CAL.n > 1 ? CAL.pred.get(e.model) : 0;
-    setText(box.querySelector(`.lm-note[data-i="${i}"]`), !e.model ? 'Pick a model, its format and the output tok/s you get (decode, on a short prompt)'
-      : !r || !localModels().some(m => m.model === e.model) ? 'This model is no longer listed'
-      : dup ? 'Already timed above: this row is set aside'
-      : !(e.tps > 0) ? `Type the tok/s you measured${r.localFitTps > 0 ? `: the estimate is ~${Math.round(r.localFitTps)}` : ''}`
-      : `${r.local_q ?? ''}${r.localGb > 0 ? ` · ${r.localGb.toFixed(1)} GB` : ''}${r.localRamFrac > 0 ? ` · ${Math.round(r.localRamFrac * 100)}% in RAM` : ''}`
-        + (pred > 0 ? ` · the fit gives ${Math.round(pred)} tok/s (${pred >= e.tps ? '+' : '−'}${Math.abs(Math.round((pred / e.tps - 1) * 100))}%)` : ''));
+  const box = $('locmeas'), list = speedList();
+  const formats = MEAS_Q.map(([v, lbl]) => `<option value="${v}">${esc(lbl)}</option>`).join('');
+  put(box, list.map(model => {
+    const id = esc(model), name = esc(localRow(model).family);
+    return `<div class="lm" data-model="${id}"><span class="lm-name" title="${name}">${name}</span>`
+      + `<label class="lm-tps"><input type="number" step="any" min="0" data-meas="tps" data-id="${id}" aria-label="${name}: tokens per second you measured"><span class="unit">tok/s</span></label>`
+      + `<button class="b" data-act="rmmeas" data-id="${id}" aria-label="Remove your speed for ${name}" title="Back to the estimate">×</button>`
+      + `<div class="lm-sub"><select data-meas="q" data-id="${id}" aria-label="${name}: the format you ran" title="The format you ran it in">${formats}</select>`
+      + `<input type="number" step="any" min="0.1" data-meas="bits" data-id="${id}" aria-label="${name}: bits per weight" title="Bits per weight"><span class="lm-note"></span></div></div>`;
+  }).join(''));
+  for (const el of box.children) {
+    const r = localRow(el.dataset.model), e = L.meas.find(m => m.model === el.dataset.model), timed = e?.tps > 0, field = k => el.querySelector(`[data-meas="${k}"]`);
+    const fill = (k, v) => { const f = field(k); if (f !== document.activeElement && f.value !== String(v)) f.value = v; };
+    el.classList.toggle('timed', timed);
+    fill('tps', timed ? e.tps : ''); fill('q', e?.q ?? 'auto'); fill('bits', e?.bits ?? 4);
+    setAttr(field('tps'), 'placeholder', r.local_tps > 0 ? `~${Math.round(r.local_tps)}` : '–');
+    setHidden(field('q'), !e); setHidden(field('bits'), e?.q !== 'bits');
+    setText(field('q').options[0], r.local_q && e?.q === 'auto' ? `Auto: ${r.local_q}` : 'Auto');
+    el.querySelector('[data-act]').style.visibility = e ? '' : 'hidden';
+    const pred = CAL.n > 1 && timed ? CAL.pred.get(r.model) : 0;
+    setText(el.querySelector('.lm-note'), !r.localFit ? 'Too big for this rig; type a speed if you do run it'
+      : [!e && r.local_q, r.localGb > 0 && `${r.localGb.toFixed(1)} GB`, r.localRamFrac > 0 && `${Math.round(r.localRamFrac * 100)}% in RAM`,
+        r.local_price > 0 && `${show(r, 'local_price').replace(/^≈\s*/, '')} per M tokens`].filter(Boolean).join(' · '));
+    setAttr(el.querySelector('.lm-note'), 'title', pred > 0 ? `The other estimates' fit would give ${Math.round(pred)} tok/s here` : '');
+  }
+}
+function rigChanged(before, message) {  // the whole rig was swapped: say so, with the old one, timings and all, a click away
+  const redo = () => { speedRows = null; saveLocal(); applyPlans(); drawPanel(); render(false); };
+  rigSays = '';
+  redo();
+  if (message) UX.toast(message, 'Undo', () => {
+    L = before;
+    redo();
+    if (!$('panel').matches(':popover-open')) { panelTabNext = 'local'; $('panel').showPopover(); }  // the click on Undo was outside it, which closes it
   });
 }
+function chooseRig(id, parts = {}) {
+  const before = structuredClone(L), swap = id !== L.preset, had = swap ? L.meas.filter(e => e.tps > 0).length : 0;
+  applyPreset(id, parts.count ?? (swap ? 1 : L.count));
+  if (swap) Object.assign(L, { meas: [], spec: 1 });  // speeds timed on another rig say nothing about this one
+  if (parts.watts) L.watts = parts.watts;
+  if (parts.cents) L.cents = parts.cents;
+  if (parts.ram !== undefined && L.ram > 0) L.ram = parts.ram;
+  L.on = true;
+  rigChanged(before, `Pricing open models on ${L.name}${had ? ` · ${had} old speed${had > 1 ? 's' : ''} cleared` : ''}`);
+}
+function customRig(name, parts) {
+  const before = structuredClone(L);
+  applyPreset('custom');
+  Object.assign(L, { name: name.slice(0, 60) || 'Custom rig', meas: [], spec: 1, on: true, count: 1 });
+  if (parts.size) L.vram = parts.size;
+  if (parts.watts) L.watts = parts.watts;
+  if (parts.cents) L.cents = parts.cents;
+  if (parts.ram !== undefined) L.ram = parts.ram;
+  rigChanged(before, 'Now set its memory and bandwidth');
+  $('locadv').open = true;
+  document.querySelector('[data-loc="vram"]').focus();
+}
+function detectRig(first) {  // first: the tab was opened with no rig picked, so a find is filled in and nothing is switched on
+  const card = cardOf(gpuName());
+  if (card?.ids.length === 1) {
+    const [id] = card.ids, says = `Found your ${card.name}.${SIZES_DIFFER.has(id) ? ' Check its memory under Fine-tune: it comes in more than one size.' : ''}`;
+    if (first) { applyPreset(id, 1); speedRows = null; saveLocal(); applyPlans(); }
+    else if (id !== L.preset) {
+      const same = L.preset === 'custom' && L.vram === GPU_BY_ID.get(id)[2];  // set up by hand or by an AI, which knows more than a name does
+      if (!same) chooseRig(id);
+      else if (/^Custom\b/.test(L.name)) { L.name = card.name; saveLocal(); later(() => render(false)); }
+    }
+    rigSays = says;
+  } else if (card) rigSays = card.ids.length ? `Found an ${card.name.replace(/^Apple /, '')}. Pick its memory.` : `Found ${card.name}, which is not in the list. Type the closest, or its name to set it up by hand.`;
+  else rigSays = 'This browser does not say which GPU you have. Type it above.';
+  drawLocal();
+  if (card?.ids.length > 1 && !first) { $('locrig').value = card.name.replace(/^Apple /, ''); $('locrig').focus({ preventScroll: true }); rigBox.open(false); }
+}
+function pasteRig(text) {
+  const before = structuredClone(L);
+  if (!parseRigReply(text)) return false;
+  rigChanged(before, `Loaded ${L.name}${L.meas.length ? ` · ${L.meas.length} timed` : ''}${pasteMisses.length ? ` · no model matches ${pasteMisses.join(', ')}` : ''}`);
+  setText($('locaskhint'), 'Loaded.');
+  return true;
+}
+// A text box with a list under it. find(text) gives [{ head } or { html, pick }]; an empty box lists everything.
+function combo(input, list, find) {
+  let items = [], at = 0;
+  const mark = () => [...list.querySelectorAll('.b')].forEach((el, i) => { setAttr(el, 'aria-selected', i === at); if (i === at) { setAttr(input, 'aria-activedescendant', el.id); el.scrollIntoView({ block: 'nearest' }); } });
+  const open = all => {
+    const found = find(all ? '' : input.value.trim());
+    items = found.filter(x => x.pick); at = 0;
+    let n = 0;
+    list.innerHTML = found.map(x => x.pick ? `<button class="b" role="option" tabindex="-1" id="${list.id}-${n}" data-n="${n++}">${x.html}</button>` : `<small>${x.head}</small>`).join('');
+    list.hidden = !found.length;
+    setAttr(input, 'aria-expanded', !list.hidden);
+    mark();
+  };
+  const close = () => { list.hidden = true; items = []; setAttr(input, 'aria-expanded', false); input.removeAttribute('aria-activedescendant'); };
+  const choose = i => { const hit = items[i]; if (!hit) return; close(); input.blur(); hit.pick(); };
+  input.addEventListener('focus', () => { input.select(); open(true); });
+  input.addEventListener('click', () => { if (list.hidden) open(true); });
+  input.addEventListener('input', e => { e.stopPropagation(); open(false); });
+  input.addEventListener('blur', () => { close(); later(drawLocal); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); choose(at); }
+    else if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) { e.preventDefault(); at = (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length; mark(); }
+  });
+  list.addEventListener('mousedown', e => e.preventDefault());  // the box keeps the focus
+  list.addEventListener('click', e => { const el = e.target.closest('.b'); if (el) choose(+el.dataset.n); });
+  return { open, close };
+}
+const rigBox = combo($('locrig'), $('locrigs'), text => {
+  const parts = rigParts(text), found = rigMatches(parts), out = [];
+  let group = '';
+  for (const p of found) {
+    if (!text && p[6] !== group) out.push({ head: esc(group = p[6]) });
+    out.push({ html: `<span>${parts.count > 1 && !p[5] ? `${parts.count}× ` : ''}${esc(p[1])}</span>`, pick: () => chooseRig(p[0], parts) });
+  }
+  // only watts, a rate or RAM: they belong to the rig already there
+  if (text && !parts.words.length && !parts.size) return [{ html: '<span>Update this rig</span>', pick: () => {
+    const before = structuredClone(L);
+    for (const k of ['watts', 'cents', 'ram']) if (parts[k] !== undefined) L[k] = parts[k];
+    rigChanged(before, 'Rig updated');
+  } }];
+  out.push({ html: `<span>${text && !found.length ? `Set up “${esc(text)}” by hand` : 'Something else: set it up by hand'}</span>`, pick: () => customRig(found.length ? '' : text, parts) });
+  return out;
+});
+// "gpt-oss-20b", or with what you measured: "gpt-oss-20b Q4 180", "Inkling 2 Mini 6.07 bits 254 tok/s"
+const speedMatches = name => {  // whole words before beginnings of words, then the current ones
+  const words = tokensOf(name.replace(/[-_]/g, ' ')), squashed = squash(name);
+  return localModels().map(m => {
+    const own = tokensOf(`${m.r.family} ${m.r.creator}`.replace(/[-_]/g, ' ')), begins = words.every(w => own.some(o => o.startsWith(w)));
+    return [m, begins ? 1 + words.filter(w => own.includes(w)).length + own[0]?.startsWith(words[0]) / 2 : squashed.length > 3 && m.keys.some(k => k.includes(squashed)) ? 0.5 : 0];
+  }).filter(([, fit]) => fit).sort((x, y) => y[1] - x[1]).map(([m]) => m);
+};
+function speedParts(text) {
+  let name = text, tps, quant;
+  const unit = name.match(/[\s,:]*(\d+(?:\.\d+)?)\s*(?:tok(?:ens)?\s*\/?\s*s(?:ec)?|t\/s|tps)\s*$/i), format = () => {
+    const m = name.match(/[\s,:]+(i?q\d\w*|nvfp4|mxfp4|fp8|bf16|awq|gptq|\d+(?:\.\d+)?\s*(?:bits?|bpw))(?=$|[\s,:])/i);
+    if (m) { quant = m[1]; name = name.replace(m[0], ' ').trim(); }
+  };
+  if (unit) { tps = +unit[1]; name = name.slice(0, unit.index); }
+  format();
+  let hits = speedMatches(name);
+  const bare = !unit && !hits.length && name.match(/^(.+?)[\s,:]+(\d+(?:\.\d+)?)$/);
+  if (bare) { hits = speedMatches(bare[1]); tps = +bare[2]; }
+  return { hits, tps, ...quant ? measQuant(quant) : {} };
+}
+combo($('locadd'), $('locadds'), text => {
+  const { hits, tps, q, bits } = speedParts(text);
+  if (!hits.length) return [{ head: 'No open model has that name' }];
+  return hits.slice(0, 60).map(({ model, r, group }) => ({
+    html: `<span>${esc(r.family)}</span><small>${tps ? `${tps} tok/s` : `${esc(FMT.b(r.params))}${group ? ` · ${group === 1 ? 'retired' : 'Epoch AI'}` : ''}`}</small>`,
+    pick: () => {
+      let e = L.meas.find(e => e.model === model);
+      if (!e) L.meas.push(e = { model, q: 'auto', bits: +L.bits || 4, tps: 0 });
+      if (tps) e.tps = tps;
+      if (q) Object.assign(e, { q, bits: bits ?? e.bits });
+      speedRows = [model, ...speedList().filter(m => m !== model)];
+      $('locadd').value = '';
+      saveLocal(); applyPlans(); drawLocal(); render(false);
+      if (!tps) $('locmeas').querySelector('[data-meas="tps"]').focus();
+    },
+  }));
+});
+document.addEventListener('paste', e => {  // an AI's answer, pasted anywhere on the tab
+  if (!$('locform').offsetParent) return;
+  const text = e.clipboardData?.getData('text') ?? '';
+  if (text.includes('{') && pasteRig(text)) { e.preventDefault(); $('locrig').blur(); }
+});
 
 // ---- Head-to-head model comparison sheet (#cmpview) ----
 const cmpEffort = new Map();  // model -> chosen slug (defaults to best reasoning variant)
@@ -3926,7 +4092,7 @@ const ACTIONS = {  // returning false means nothing changed yet
     if (innerWidth <= 700) hideAnswer();
   },
   tunerig: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
-  localon: () => { L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
+  localon: () => { if (L.unset) detectRig(true); L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
   opencmp: () => { closeComparePop(); Object.assign(S, { view: S.view === 'compare' ? 'graphs' : 'compare', expanded: false }); },
   cmplocal: () => {
     closeComparePop();
@@ -3942,8 +4108,8 @@ const ACTIONS = {  // returning false means nothing changed yet
   cmpshared: () => { cmpShared = !cmpShared; renderCompareSheet(); return false; },
   cmprigedit: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
   clearcustomtps: el => { setMeas(el.dataset.id, 0); saveLocal(); applyPlans(); },
-  addmeas: () => { if (!L.meas.length) L.meas.push({ model: '', q: 'auto', bits: +L.bits || 4, tps: 0 }); L.meas.push({ model: '', q: 'auto', bits: +L.bits || 4, tps: 0 }); saveLocal(); applyPlans(); },
-  rmmeas: el => { L.meas.splice(+el.dataset.id, 1); saveLocal(); applyPlans(); },
+  rmmeas: el => { setMeas(el.dataset.id, 0); speedRows = null; saveLocal(); applyPlans(); },
+  locdetect: () => { detectRig(false); return false; },
   expand: () => { Object.assign(S, S.view !== 'graphs' ? { view: 'graphs', expanded: false } : { expanded: !S.expanded }); },
   page: el => (shelfScroll.go(shelfScroll.snap($('shelf').scrollLeft + el.dataset.id * $('shelf').clientWidth * 0.8)), false),
   x: el => (axisAction('x')(el), false),
@@ -4049,10 +4215,17 @@ const ACTIONS = {  // returning false means nothing changed yet
   rmview: el => { const all = { ...store.get('aa-views') }; delete all[el.dataset.id]; store.set('aa-views', all); drawViews(); return false; },
   locprompt: () => {
     Promise.resolve().then(() => navigator.clipboard.writeText(LOCAL_PROMPT))
-      .then(() => UX.toast('Prompt copied: paste it into your LLM, answer its questions, then paste its reply here'), () => UX.toast('Could not access clipboard'));
+      .then(() => setText($('locaskhint'), 'Copied. Give it to your AI, then paste its answer in the box at the top.'), () => UX.toast('Could not access clipboard'));
     return false;
   },
-  locreset: () => { L = normLocal({ on: L.on, fitOnly: L.fitOnly, meas: [] }); saveLocal(); applyPlans(); },  // the rig, not whether it is used
+  locreset: () => {  // the rig, not whether it is used
+    const { on, fitOnly } = L, before = structuredClone(L);
+    L = Object.assign(normLocal(null), { on, fitOnly });
+    detectRig(true);
+    const says = rigSays;
+    rigChanged(before, 'Started over');
+    rigSays = says;
+  },
   lochint: el => { for (const p of document.querySelectorAll('.lochelp')) setHidden(p, p.dataset.hint !== el.dataset.id || !p.hidden); return false; },
   copycode: el => (Promise.resolve().then(() => navigator.clipboard.writeText(el.textContent)).then(() => UX.toast('Copied'), () => UX.toast('Could not access clipboard')), false),
 };
@@ -4113,12 +4286,11 @@ document.addEventListener('input', ({ target: t }) => {
   if (t.id === 'modelfind') return drawModels();
   if (t.id === 'cmpfind') { cmpFind = t.value; return renderCompareSheet(); }
   if (d.cmpeffort !== undefined) { cmpEffort.set(d.cmpeffort, t.value); return renderCompareSheet(); }
-  if (d.meas !== undefined) {  // Filters → Local → Measured
-    const i = +d.i;
-    while (L.meas.length <= i) L.meas.push({ model: '', q: 'auto', bits: +L.bits || 4, tps: 0 });
-    const e = L.meas[i];
-    if (d.meas === 'model' || d.meas === 'q') e[d.meas] = t.value;
-    else e[d.meas] = t.value.trim() && +t.value > 0 ? +t.value : d.meas === 'bits' ? e.bits : 0;
+  if (d.meas !== undefined) {  // Filters → Local → Speed on your rig
+    const v = +t.value, i = L.meas.findIndex(e => e.model === d.id), e = L.meas[i] ?? { model: d.id, q: 'auto', bits: +L.bits || 4, tps: 0 };
+    if (i < 0) { if (!(v > 0)) return; L.meas.push(e); }
+    if (d.meas === 'q') e.q = t.value;
+    else e[d.meas] = v > 0 ? v : d.meas === 'bits' ? e.bits : 0;
     saveLocal();
     applyPlans();
     drawLocal();
@@ -4146,17 +4318,10 @@ document.addEventListener('input', ({ target: t }) => {
   else if (d.plan !== undefined) {
     if (t.value) S.plans[d.plan] = t.value; else delete S.plans[d.plan];
     applyPlans();
-  } else if (t.id === 'locpaste') {
-    if (!parseLocalPaste(t.value)) return;
-    t.value = '';
-    saveLocal();
-    applyPlans();
-    drawLocal();
-    UX.toast(`Loaded local rig: ${L.name}${L.meas.length ? ` · ${L.meas.length} timed` : ''}${pasteMisses.length ? ` · no model matches ${pasteMisses.join(', ')}` : ''}`);
   } else if (d.loc) {
     const k = d.loc;
-    if (k === 'preset') applyPreset(t.value, L.count);
-    else if (k === 'count') applyPreset(L.preset, +t.value);
+    if (k === 'preset') return chooseRig(t.value);
+    else if (k === 'count') { applyPreset(L.preset, +t.value); speedRows = null; }
     else if (t.type === 'checkbox') L[k] = t.checked;
     else if (t.type === 'number') {
       const v = +t.value;
