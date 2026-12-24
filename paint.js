@@ -103,15 +103,15 @@ const Paint = (() => {
     if (palette) return palette;
     const read = css => { probe.style.color = css; return getComputedStyle(probe).color; };
     return palette = {
-      bg: read('Canvas'), text: read('CanvasText'), dim: read('var(--dim)'),
+      bg: read('var(--bg)'), text: read('var(--ink)'), dim: read('var(--dim)'),
       grid: read('var(--grid)'), accent: read('var(--accent)'),
       hover: read('var(--hover)'), line: read('var(--line)'),
       family: getComputedStyle(document.body).fontFamily,
     };
   }
   const THEME_PAL = {
-    dark: { bg: '#121215', text: '#f4f4f6', dim: '#9c9ca6', grid: '#222226', accent: '#5b9ff0', hover: '#24242a', line: '#29292e' },
-    light: { bg: '#ffffff', text: '#111114', dim: '#62626a', grid: '#ececef', accent: '#1c66c9', hover: '#efeff2', line: '#e4e4e7' },
+    dark: { bg: '#000000', text: '#ededf0', dim: '#97979f', grid: '#131315', accent: '#74a9ff', hover: '#18181b', line: '#1b1b1e' },
+    light: { bg: '#ffffff', text: '#14161c', dim: '#5d6270', grid: '#eff0f4', accent: '#2563eb', hover: '#eceef3', line: '#e6e8ed' },
   };
   function paletteFor(dark) {
     if (dark === undefined) return colours();
@@ -2739,8 +2739,13 @@ const Paint = (() => {
     logo: 28, logoTop: 14.2,
     nameFs: 19.4, nameInk: 0.5, nameAng: 60, nameLh: 18, nameAx: -1.6, nameAy: 56.2, wrapW: 139.7,  // a name wraps in lines no wider than 7.2 ems
     cell: 10.4, cellPhase: 4.4, lift: 0.12,  // the checker of a model with no public API: cell size, phase, how much lighter the second tone is
-    headTop: 76, headMid: 50, capTop: 50, capMid: 22,  // the room over the top panel, over each other panel, and the caption's baseline in each
+    headTop: 56, headMid: 50, capTop: 32, capMid: 22,  // the room over the top panel, over each other panel, and the caption's baseline in each
   };
+  // the card in the page's own theme (its light one is AA's white)
+  const SKINS = { light: { bg: AA.bg, ink: AA.ink, dim: AA.dim, grid: '#dcdfe6', accent: '#2563eb', hover: AA.hover },
+    dark: { bg: '#000000', ink: '#ededf0', dim: '#97979f', grid: '#222226', accent: '#74a9ff', hover: '#111113' } };
+  const skin = dark => { const s = SKINS[dark ? 'dark' : 'light']; if (AA.bg !== s.bg) Object.assign(AA, s); };
+  Object.assign(AA, SKINS[night.matches ? 'dark' : 'light']);
   const LOGO_DIR = 'logos/';
 
   // A lab's logo, once its file has arrived (the sprite of a name is made again then: its key says whether the logo is in it)
@@ -2778,7 +2783,7 @@ const Paint = (() => {
   // right-aligned on a point down and to the left of it, turned about it.
   function makeLabelSprite(b, dpr) {
     const img = logoOf(b.logo);
-    const key = `N|${dpr}|${b.lines.join('\u0001')}|${b.logo}|${img ? 1 : 0}|${b.hue}`;
+    const key = `N|${AA.ink}|${dpr}|${b.lines.join('\u0001')}|${b.logo}|${img ? 1 : 0}|${b.hue}`;
     let s = sprites.get(key);
     if (s) return s;
     if (sprites.size > 1600) clearSprites();
@@ -2801,7 +2806,10 @@ const Paint = (() => {
     g.scale(dpr, dpr);
     g.translate(-ox, -oy);
     const lx = -AA.logo / 2, ly = AA.logoTop;
-    if (img) g.drawImage(img, lx, ly, AA.logo, AA.logo);
+    if (img && AA.bg !== '#ffffff') {  // many logos are black: on a dark page each has a light tile of its own
+      g.beginPath(); g.roundRect(lx, ly, AA.logo, AA.logo, 7); g.fillStyle = '#ededf0'; g.fill();
+      g.drawImage(img, lx + 4, ly + 4, AA.logo - 8, AA.logo - 8);
+    } else if (img) g.drawImage(img, lx, ly, AA.logo, AA.logo);
     else {  // no logo (a lab that arrived after the logos were fetched, or one still on its way): its colour and initial
       g.beginPath(); g.roundRect(lx, ly, AA.logo, AA.logo, 6); g.fillStyle = b.hue; g.fill();
       g.fillStyle = hueOf(b.hue).L > 0.5 ? '#000' : '#fff'; g.font = `700 15px ${AA.fam}`; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -3009,7 +3017,7 @@ const Paint = (() => {
   function labelOf(b, dpr) {  // the logo and name under a column; made again when its logo has arrived
     const ok = (b.logo && logoCache.get(b.logo)?.ok) ? 1 : 0;
     let c = b._lab;
-    if (!c || c.dpr !== dpr || c.ok !== ok || c.sp.gen !== spriteGen) c = b._lab = { dpr, ok, sp: makeLabelSprite(b, dpr) };
+    if (!c || c.dpr !== dpr || c.ink !== AA.ink || c.ok !== ok || c.sp.gen !== spriteGen) c = b._lab = { dpr, ok, ink: AA.ink, sp: makeLabelSprite(b, dpr) };
     return c.sp;
   }
 
@@ -3050,6 +3058,7 @@ const Paint = (() => {
   }
 
   function paintBarsGL(canvas, bs, now, ov = null) {
+    skin(ov?.dark ?? night.matches);
     const began = performance.now();
     const st = GL.initCanvas(canvas);
     if (!st) {
@@ -3315,6 +3324,7 @@ const Paint = (() => {
 
   // Lightweight Canvas2D fallback for bars when WebGL2 is unavailable (no springs, no motion blur; the same chart)
   function paintBars2D(canvas, bs, now, ov = null) {
+    skin(ov?.dark ?? night.matches);
     const began = performance.now();
     const ctx = canvas.getContext('2d');
     const dpr = ov?.dpr ?? (devicePixelRatio || 1);

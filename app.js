@@ -1284,7 +1284,7 @@ function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
   }
   const drawing = Chart.draw({
     points, keep: r => base.has(r), w, h, big, x: COL.get(x), y: COL.get(y),
-    margin: big ? { l: 50, r: 14, t: dims.top + 12, b: dims.bottom + 18 }
+    margin: big ? { l: 50, r: 14, t: dims.top + 12, b: dims.bottom + 28 }
       : strip ? { l: 30, r: 5, t: 19, b: 14 } : { l: 42, r: 10, t: 22, b: 15 },
     mode: { x: modeOf('x', x), y: modeOf('y', y) }, zoom,
     show: timeline ? { ...S, lines: false } : S, pins: new Set(S.pins), mark: markOf, compare: comparing(),
@@ -1350,6 +1350,32 @@ function prepareStage() {
     return [pool, { every: comparing() ? visible(true, pool) : matches(false, pool), allEvery: comparing() ? visible(true, pool) : matches(false, pool, true), base: new Set(list), list }];
   }));
 }
+// The ground the frontier covers, and which corner is the good one. It is the page's own element over the canvas, which has no part in the
+// glide: it goes as a chart starts to move and comes back once the dots have landed.
+let glowing = '';
+function drawGlow(drawing, cx, cy) {
+  const front = !S.bars && drawing.scene?.front, better = $('better'), corner = !!front && cx.f !== 'd', d = [];
+  const right = !cx.low && cx.f !== 'd', up = !cy.low;  // which way is better
+  if (front) {
+    const { l, t, w, h } = drawing.area, pts = front.map(([px, py]) => [px - l, py - t]).sort((a, b) => a[0] - b[0]), base = up ? h : 0;
+    const [first, last] = [pts[0], pts[pts.length - 1]];
+    if (right) d.push([0, base], [0, first[1]], ...pts, [last[0], base]); else d.push([first[0], base], ...pts, [w, last[1]], [w, base]);
+    if (corner) {
+      setText(better, `${right ? '' : up ? '↖ ' : '↙ '}better${right ? up ? ' ↗' : ' ↘' : ''}`);
+      Object.assign(better.style, { left: right ? '' : l + 6 + 'px', right: right ? dims.w - l - w + 6 + 'px' : '', top: up ? t + 4 + 'px' : '', bottom: up ? '' : dims.h - t - h + 4 + 'px' });
+    }
+  }
+  setHidden(better, !corner);
+  const path = d.length ? 'M' + d.map(p => p.map(v => v.toFixed(1)).join(' ')).join('L') + 'Z' : '';
+  if (path === glowing) return;
+  glowing = path;
+  const el = $('glow');
+  el.lastElementChild.setAttribute('d', path);
+  $('glowfill').setAttribute('y1', up ? 0 : 1);
+  $('glowfill').setAttribute('y2', up ? 1 : 0);
+  el.getAnimations().forEach(a => a.cancel());
+  if (UX.smooth()) el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: 520 / Paint.timing.speed, easing: 'ease-out' });
+}
 const fade = (stops, to) => stops ? `linear-gradient(${to}, ${stops})` : 'none';  // a ramp's colour stops as a gradient
 function drawLarge(x = S.x, y = S.y) {
   const peeking = x !== S.x || y !== S.y, axis = { x, y }, bars = S.bars;
@@ -1381,7 +1407,7 @@ function drawLarge(x = S.x, y = S.y) {
     // and the bottom, the vertical one's down the left and the right, joined at the corners, so what stretch is applied is always on screen
     const live = drawing.ramps && drawing['s' + a] ? drawing.ramps[a][drawing['s' + a].mode] : null;
     for (const strip of document.querySelectorAll(`.stretch.${a}`)) {
-      setHidden(strip, !live);
+      setHidden(strip, !live || drawing['s' + a].mode === 'lin' || strip.id === 'stx0' || strip.id === 'sty1');  // a straight scale has nothing to say; a bent one says it along its own axis
       setVar(strip, '--ramp', fade(live, a === 'x' ? 'to right' : 'to top'));
     }
     if (a === 'x' && drawing.area) for (const [k, v] of Object.entries({ l: drawing.area.l, t: drawing.area.t, w: drawing.area.w, h: drawing.area.h })) setVar(stageBox, '--p' + k, v + 'px');
@@ -1393,6 +1419,10 @@ function drawLarge(x = S.x, y = S.y) {
       : on === 'toe' ? 'This chart cannot take a toe: it stays linear'
       : 'This chart has values below zero, so it stays linear');
   }
+  const about = NOTES.get(y) ?? (source(COL.get(y)) ? `From ${source(COL.get(y))}` : '');
+  setText($('about'), about);
+  setTitle($('about'), about);
+  drawGlow(drawing, COL.get(x), COL.get(y));
   const far = drawing.far;  // the dots at the edge, far beyond the rest
   setHidden($('trimnote'), !far.length);
   setHidden($('apinote'), !drawing.apis && !S.priced);  // with API prices off (Sub only) it stays, struck through, to bring them back
@@ -1400,7 +1430,7 @@ function drawLarge(x = S.x, y = S.y) {
   setText($('trimnote'), `${far.length} far outlier${far.length === 1 ? '' : 's'} at the edge`);
   setTitle($('trimnote'), far.length ? drawing.farTitle ??= far.slice(0, 15).map(r => `${r.name}: ${show(r, y)} · ${show(r, x)}`).join('\n')
     + (far.length > 15 ? `\n+${far.length - 15} more` : '') : '');
-  setVar($('notes'), 'bottom', dims.bottom + (bars ? 2 : 20) + 'px');  // just inside the plot, over its lower right; under the bars
+  setVar($('notes'), 'bottom', dims.bottom + (bars ? 10 : 32) + 'px');  // just inside the plot, over its lower right; under the bars
   setAttr(host, 'aria-label', bars ? `${label(y)}, ${drawing.shown} bars.` : `${label(x)} against ${label(y)}, ${drawing.shown ?? 0} points.`);
   setOn($('plot').parentElement, 'peek', peeking);
   if (comparing()) {  // a compared model with nothing on this chart is faded in the legend, which says why
@@ -1589,7 +1619,7 @@ rail.addEventListener('pointerdown', e => {
 const DECK_SHARE = 0.44;  // of the screen's height the bars take when the grid of benchmarks is raised under them (the rest of the bars' names take most of it)
 // ---- Standing bars as panels over the same columns: the vertical metric at the bottom (with each model's logo and name under it), the
 // horizontal metric over it, and a third set over that, each as tall as Artificial Analysis draws a bar chart (Paint.AA.plot px for
-// its axis) when the room allows and, when it does not, as many as fit at 35% of that or better.
+// its axis) when the room allows and, when it does not, as many as fit at 30% of that or better.
 const topKey = () => S.priceBars === 'x' ? S.x : S.priceBars;  // the metric the second set shows: the horizontal one ('x'), or a fixed price or speed
 function thirdKey(second, y) {  // the third set's metric: the one picked, or the next that is not already a panel
   if (!S.bars3) return '';
@@ -1619,6 +1649,8 @@ const isNoApi = r => r.ii !== undefined && r.price_in === undefined && r.price_o
 
 // The scene of standing bars for a list of models: `w` wide, in `availH` of room (the scene is `h` tall when asked for, else as tall as
 // it needs), and the list's own scroll.
+const night = matchMedia('(prefers-color-scheme: dark)');
+night.addEventListener('change', () => { if (S.bars) { drawn.delete($('bars')); render(); } });  // a bar's colour is the page's theme's
 function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMode = true }) {
   const A = Paint.AA, cy = COL.get(y), pins = new Set(S.pins), n = list.length;
   const atY = reader(y);
@@ -1659,7 +1691,7 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
   const live = panels.map((pn, k) => k === 0 || (axes[k] && panels[k].vals.some(Number.isFinite)));
   const shown = panels.map((pn, k) => k).filter(k => live[k]);
 
-  // the room: the names under the first panel, then as many panels (each a head and a plot) as fit at 35% of full height or more
+  // the room: the names under the first panel, then as many panels (each a head and a plot) as fit at 30% of full height or more
   // the names under the columns: the room they take is what the first forty need (at least what a short one does, at most 205 px), and
   // a name farther down the list that would reach farther is cut short to fit
   const wrappedNames = list.map(p => wrapName(aaName(p.r)));
@@ -1670,7 +1702,7 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
   let count = shown.length, f = 1;
   for (; count >= 1; count--) {
     f = (room - label - head(count)) / (count * A.plot);
-    if (f >= 0.35) break;
+    if (f >= 0.3) break;
   }
   if (count < 1) { count = 1; f = Math.max(0.25, (room - label - head(1)) / A.plot); }
   f = Math.min(1, f);
@@ -1691,7 +1723,7 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
     const r = p.r, m = markOf(r);
     return {
       i, slug: r.slug, model: r.model, lines: names[i], creator: r.creator,
-      logo: (typeof LOGOS === 'object' && LOGOS[r.creator]) || '', hue: DATA.colors[r.creator] || m.pair[0],
+      logo: (typeof LOGOS === 'object' && LOGOS[r.creator]) || '', hue: night.matches ? paint.get(hueOf(r.creator)).pair[1] : DATA.colors[r.creator] || m.pair[0],
       noApi: isNoApi(r), front: S.frontier && front.has(r), pinned: pins.has(r.slug),
       v: use.map(k => {
         const pn = panels[k], ax = axes[k], val = pn.vals[i], lv = pn.locs[i], ok = Number.isFinite(val);
@@ -2582,12 +2614,12 @@ function buildTiles(mode, searching, pairing) {
   setVar($('app'), '--head', `${head}px`);  // so the raised grid can keep room for a row under its tabs
   const deck = decked(), wideEnough = Math.max(1, Math.floor(shelfWidth / (deck ? 230 : 290))), most = Math.max(1, Math.min(deck ? 5 : 99, Math.floor(shelfHeight / (deck ? 128 : 190))));  // under standing bars the tiles are smaller: three to five rows
   const rows = Math.min(most, byY ? S.ty.length : Math.max(1, Math.ceil(walk.length / wideEnough)));
-  const wide = `${Math.floor(shelfWidth / (wideEnough > 1 ? wideEnough : 1.12))}px`;  // one to a screen leaves the next in sight
+  const wide = `${Math.floor(wideEnough > 1 ? (shelfWidth - 28 - 8 * (wideEnough - 1)) / wideEnough : shelfWidth / 1.12)}px`;  // one to a screen leaves the next in sight
   const shown = byY ? tiles : tiles.filter(Boolean);
   const columns = [];
   let run = 0;  // charts since the last heading, which stands between its groups as a narrow column
   const lay = () => { columns.push(...Array(Math.ceil(run / rows)).fill(wide)); run = 0; };
-  if (strip) columns.push(...shown.map(t => t.head ? '26px' : 'minmax(124px, 1fr)'));  // one row: every chart and heading in order
+  if (strip) columns.push(...shown.map(t => t.head ? '26px' : 'minmax(156px, 1fr)'));  // one row: every chart and heading in order
   else if (byY) columns.push(...Array(S.tx.length * Math.ceil(S.ty.length / rows)).fill(wide));
   else {
     for (const t of shown) if (t.head) { lay(); columns.push('26px'); } else run++;
@@ -2727,6 +2759,114 @@ function drawCompare() {
 }
 $('mfind').addEventListener('input', drawCompare);
 $('mfind').addEventListener('keydown', e => { if (e.key === 'Enter') $('families').querySelector('button:enabled')?.click(); });
+
+// ---- asking the search box: "where does Neon beat Opus 5.6" ----
+// Words for a win or a loss between two names make the text a question instead of a filter; the answer opens under the box. "in coding" at the
+// end (or "which coding benchmarks does ...") keeps one category, or the benchmarks with those words in their names.
+const ASKS = /^(?:where|what|which|how|does|is)\s/i;
+const LOSES = /\s+(?:loses?|losing) to\s+|\s+(?:trails?|(?:is |falls? )?behind|(?:is |does |do )?worse(?: at)? than)\s+/i;
+const BEATS = /\s*>\s*|\s+(?:vs\.?|versus|beats?|beating|outperforms?|leads|wins? (?:over|against)|(?:is |does |do )?(?:better|stronger)(?: at)? than|(?:is )?ahead of)\s+/i;
+const FILLER = /^(?:(?:where|what|which|how|show|me|in|on|the|benchmarks?|evals?|areas?|tests?|does|do|is|are|can)(?:\s+|$))+/i;
+let asked = null;  // the question being answered: { a, b, side, rows ... }, { hint } before it is whole, or null when the box is a plain search
+const nameWords = text => text.toLowerCase().replace(/([a-z])(\d)/g, '$1 $2').split(/[\s-]+/).filter(Boolean);
+const nameIndex = [...models].map(([model, list]) => ({ model, old: !!list[0].old || !!list[0].only, words: nameWords(`${list[0].family} ${list[0].creator}`) }));
+function modelNamed(text) {  // the current model that fits the words best; of equals, the strongest
+  const words = nameWords(text);
+  let best = null, most = -1;
+  if (words.length) for (const m of nameIndex) {
+    if (!words.every(w => m.words.some(own => own.startsWith(w)))) continue;
+    const score = 2 * words.filter(w => m.words.includes(w)).length + !m.old;
+    if (score > most) [best, most] = [m.model, score];
+  }
+  return best;
+}
+function question(text) {
+  const t = text.trim().replace(/[?!.\s]+$/, '').replace(/\s+(?:in|on|at|for)$/i, ''), lost = LOSES.exec(t), hit = lost ?? BEATS.exec(t);
+  if (!hit) return ASKS.test(text) ? { hint: true } : null;
+  let left = t.slice(0, hit.index), right = t.slice(hit.index + hit[0].length), topic = '';
+  const about = /^(.+?)\s+(?:in|on|at|for)\s+(.+)$/i.exec(right), first = /^(.*)\b(?:does|do|is|are|can)\s+(.+)$/i.exec(left);
+  if (about) [, right, topic] = about;
+  if (first) { left = first[2]; topic ||= first[1].replace(FILLER, '').replace(/\b(?:benchmarks?|evals?|tests?|areas?)\b/gi, '').trim(); }
+  left = left.replace(FILLER, '').trim();
+  if (!left || !right) return { hint: true };
+  const a = modelNamed(left), b = modelNamed(right);
+  return !a || !b ? { hint: true, unknown: a ? right : left } : a === b ? { hint: true, same: a } : { a, b, topic: topic.toLowerCase(), side: lost ? 1 : 0 };
+}
+// Every current benchmark both have a score on, each model at its best published one whatever the effort (sources test different levels, so one
+// level would miss a quarter of them), the widest lead first: a lead is measured in that benchmark's own spread, since points and Elo do not compare.
+const epochRow = new Map(ecis.map(r => [r.model, r]));
+function faceOff(a, b, topic) {
+  const best = (model, c) => {
+    let top;
+    for (const r of [...models.get(model), epochRow.get(model)]) if (r && Number.isFinite(r[c.k]) && (!top || (c.low ? r[c.k] < top[c.k] : r[c.k] > top[c.k]))) top = r;
+    return top;
+  };
+  const words = wordsOf(topic), all = [...INDEXES.map(k => COL.get(k)), ...scores.filter(c => !c.sub && !c.legacy && c.tab !== 'Serving & cost')];
+  const tab = topic && tabs.find(t => t.toLowerCase().startsWith(topic));
+  const out = [];
+  for (const c of all) {
+    if (tab ? section(c) !== tab && !(tab === 'Indexes' && INDEXES.includes(c.k)) : !words.every(w => `${c.l} ${section(c)}`.toLowerCase().includes(w))) continue;
+    const ra = best(a, c), rb = best(b, c);
+    if (!ra || !rb) continue;
+    const va = ra[c.k], vb = rb[c.k], seen = poolOf(c.k).map(r => r[c.k]).filter(Number.isFinite), mean = seen.reduce((s, v) => s + v, 0) / seen.length;
+    const spread = Math.sqrt(seen.reduce((s, v) => s + (v - mean) ** 2, 0) / seen.length) || 1;
+    out.push({ c, ra, rb, lead: show(ra, c.k) === show(rb, c.k) ? 0 : (va - vb) * (c.low ? -1 : 1) / spread });
+  }
+  return out.sort((x, y) => Math.abs(y.lead) - Math.abs(x.lead));
+}
+function gapText(c, d) { return c.f === '%' ? (d * 100).toFixed(1) + ' pts' : FMT[c.f](d); }
+function drawAnswer() {
+  const q = asked, box = $('answer');
+  if (q.hint) {
+    const [one, two] = labs.slice(0, 2).map(([, theirs]) => theirs[0][1][0].family), say = [`Where does ${two} beat ${one}?`, `${one} vs ${two} in coding`];
+    return put(box, `<div class="askhead"><b>${q.unknown ? `No model called “${esc(q.unknown)}”` : q.same ? `Both names are ${esc(models.get(q.same)[0].family)}` : 'Ask where one model beats another'}</b></div>`
+      + say.map(t => button('ask', t, esc(t), ' title="Ask this"')).join(''));
+  }
+  const all = q.rows ??= faceOff(q.a, q.b, q.topic), sides = [all.filter(r => r.lead > 0), all.filter(r => r.lead < 0), all.filter(r => !r.lead)];
+  const [A, B] = [q.a, q.b].map(m => models.get(m)[0]), [win, lose] = q.side === 1 ? [B, A] : [A, B], list = sides[q.side];
+  const where = [...Map.groupBy(list, r => section(r.c))].map(([t, l]) => [t === 'Overview' || t === 'ECI' ? 'Indexes' : t, l.length]).sort((x, y) => y[1] - x[1]).slice(0, 3);
+  const lines = list.map(({ c, ra, rb }) => {
+    const [w, l] = q.side === 1 ? [rb, ra] : [ra, rb], effort = r => r.tier ? ` (${r.tier})` : '';
+    return `<button class="b askrow" data-act="askbench" data-id="${esc(c.k)}" data-a="${esc(ra.slug)}" data-b="${esc(rb.slug)}" title="${esc(`${win.family}${effort(w)} ${show(w, c.k)}, ${lose.family}${effort(l)} ${show(l, c.k)}${c.low ? ' · lower is better' : ''}. Click to chart it with both pinned`)}">`
+      + `<span>${esc(c.l)}${c.low ? ' <small>lower is better</small>' : ''}</span><span class="num"><b>${esc(show(w, c.k))}</b> <small>vs ${esc(show(l, c.k))}</small></span>`
+      + `<span class="num gap">${q.side === 2 ? '=' : (c.low ? '−' : '+') + esc(gapText(c, Math.abs(w[c.k] - l[c.k])))}</span></button>`;
+  }).join('');
+  const facts = ['sub_cost', 'cost', 'time', 'speed'].filter(k => COL.has(k) && Number.isFinite(A[k]) && Number.isFinite(B[k])).map(k => {
+    const low = COL.get(k).low, first = low ? A[k] < B[k] : A[k] > B[k], cell = (r, on) => `<span class="num${on ? ' gap' : ''}">${esc(show(r, k))}</span>`;
+    return `<span>${esc(label(k))}</span>${cell(A, first && A[k] !== B[k])}${cell(B, !first && A[k] !== B[k])}`;
+  }).join('');
+  put(box, `<div class="askhead"><b>${q.side === 2 ? `${esc(A.family)} and ${esc(B.family)} tie` : `${markIcon(win)}${esc(win.family)} beats ${esc(lose.family)}`} on ${list.length} of ${all.length}${q.topic ? ` in ${esc(q.topic)}` : ''}</b>`
+    + (where.length ? `<small>Mostly ${where.map(([t, n]) => `${esc(t)} ${n}`).join(' · ')}</small>` : '') + '</div>'
+    + `<span class="seg" role="group" aria-label="Who leads">${[A.family, B.family, 'Tied'].map((n, i) => `<button class="b" data-act="askside" data-id="${i}"${pressed(q.side === i)}>${esc(n)} <small>${sides[i].length}</small></button>`).join('')}</span>`
+    + `<div class="asklist">${lines || `<small>${all.length ? 'None.' : `No benchmark${q.topic ? ` about “${esc(q.topic)}”` : ''} has scores for both.`}</small>`}</div>`
+    + (facts ? `<div class="askfacts"><small>At their strongest effort</small><small class="num">${esc(A.family)}</small><small class="num">${esc(B.family)}</small>${facts}</div>` : '')
+    + '<small class="asknote">Each model\'s best published score at any effort. Widest lead first.</small>');
+}
+const hideAnswer = () => { if ($('answer').matches(':popover-open')) $('answer').hidePopover(); };
+function ask(text) {  // true if the text is a question, which is then answered instead of filtering
+  const next = question(text);
+  if (!next || !asked || next.a !== asked.a || next.b !== asked.b || next.topic !== asked.topic || next.hint) asked = next;
+  if (!asked && text.trim()) { hideAnswer(); return false; }
+  const whole = !!asked;
+  asked ??= { hint: true };
+  drawAnswer();
+  if (!whole) asked = null;  // an empty box offers the examples, and is no question yet
+  if (!$('answer').matches(':popover-open')) $('answer').showPopover();
+  place($('answer'), $('q').getBoundingClientRect());
+  return whole;
+}
+$('q').addEventListener('focus', () => { if (!$('q').value || asked) ask($('q').value); });
+$('q').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && asked) $('answer').querySelector('.askrow, [data-act="ask"]')?.click();
+  if (e.key === 'Escape') {  // the browser's own clearing would count as typing, and bring the examples back
+    e.preventDefault();
+    asked = null;
+    $('q').value = '';
+    hideAnswer();
+    if (S.q) { S.q = ''; render(); }
+  }
+});
+document.addEventListener('pointerdown', e => { if (!e.target.closest('#answer, #q')) hideAnswer(); }, true);
 
 // ---- hiding models and labs ----
 const dropCompared = which => {
@@ -3133,7 +3273,7 @@ $('modelfind').addEventListener('keydown', e => {
 });
 // The panel's lists are drawn when it opens and kept current while it is open; closed, only its inputs follow the state.
 function drawPanel() {
-  $('q').value = S.q;
+  if (!asked) $('q').value = S.q;  // a question stays in the box
   $('bfind').value = S.find;
   document.querySelectorAll('[data-s]').forEach(el => el[el.type === 'checkbox' ? 'checked' : 'value'] = S[el.dataset.s]);
   if ($('compare').matches(':popover-open')) drawCompare();
@@ -3528,14 +3668,14 @@ $('picker').addEventListener('keydown', e => {
 });
 
 function place(el, at) {  // popovers open under the button that asked for them
-  const top = Math.max(8, Math.min(at.bottom + 4, innerHeight - el.offsetHeight - 8));
+  const above = at.bottom + 4 + el.offsetHeight > innerHeight - 8 && at.top > innerHeight / 2;  // a button low on the screen: over it, not on it
+  const top = Math.max(8, above ? at.top - el.offsetHeight - 6 : Math.min(at.bottom + 4, innerHeight - el.offsetHeight - 8));
   Object.assign(el.style, { left: Math.max(8, Math.min(at.left, innerWidth - el.offsetWidth - 8)) + 'px', top: top + 'px', maxHeight: `calc(100dvh - ${top + 8}px)` });
 }
-for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'topcompare'], ['help', 'viewmenu'], ['viewpop', 'viewmenu'], ['morepop', 'morebtn']]) $(id).addEventListener('toggle', e => {
+for (const [id, opener] of [['panel', 'filters'], ['views', 'viewmenu'], ['compare', 'topcompare'], ['help', 'viewmenu'], ['viewpop', 'viewmenu'], ['pricepop', 'pricebtn'], ['morepop', 'moresetbtn']]) $(id).addEventListener('toggle', e => {
   if (e.newState !== 'open') return closePicker();
   if (id === 'views') drawViews();
   if (id === 'panel') { showTab(panelTabNext); panelTabNext = 'models'; $('modelfind').value = ''; drawPanel(); }
-  if (id === 'compare') { $('viewmenu').classList.remove('fresh'); store.set('aa-met-compare', true); }
   if (id === 'compare') { $('mfind').value = ''; drawCompare(); }
   place($(id), $(opener).getBoundingClientRect());
   const search = { compare: 'mfind', panel: 'modelfind' }[id];
@@ -3746,6 +3886,18 @@ const ACTIONS = {  // returning false means nothing changed yet
   view: () => { Object.assign(S, { view: S.view === 'table' ? 'graphs' : 'table', expanded: false }); },
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
   bars3: el => { S.bars3 = S.bars3 === el.dataset.id ? '' : el.dataset.id; },
+  ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ''; ask(el.dataset.id); },
+  askside: el => { asked.side = +el.dataset.id; drawAnswer(); return false; },
+  askbench: el => {  // the benchmark large, with the two pinned, so the chart itself says the gap
+    const k = el.dataset.id, slugs = [el.dataset.a, el.dataset.b], pool = poolOf(k), two = pool.filter(r => slugs.includes(r.slug));
+    const both = x => x !== k && two.length === 2 && two.every(r => Number.isFinite(number(r, x)));
+    for (const m of [asked.a, asked.b]) if (!modelShown(m)) setModel(m, true);
+    Object.assign(S, { y: k, x: [S.x, DEFAULT.bx, 'released'].find(both) ?? S.x, pins: slugs, compare: {}, bars: false, vert: false, view: 'graphs', expanded: false, zoom: null });
+    const shown = new Set(matches(false, pool).map(r => r.slug));
+    if (S.latest && !slugs.every(s => shown.has(s))) S.latest = false;  // an older version was asked about
+    if (innerWidth <= 700) hideAnswer();
+  },
+  tunerig: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
   localon: () => { L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
   opencmp: () => { closeComparePop(); Object.assign(S, { view: S.view === 'compare' ? 'graphs' : 'compare', expanded: false }); },
   cmplocal: () => {
@@ -3959,7 +4111,7 @@ document.addEventListener('input', ({ target: t }) => {
     drawModels();  // the lab's tick follows its models', and theirs its
     return $('creators').querySelector(lab ? `[data-show-lab="${CSS.escape(d.showLab)}"]` : `[data-show-model="${CSS.escape(d.showModel)}"]`)?.focus();
   }
-  if (t.id === 'q') S.q = t.value;
+  if (t.id === 'q') { const was = S.q; S.q = ask(t.value) ? '' : t.value; if (S.q === was) return; }
   else if (t.id === 'bfind') Object.assign(S, { find: t.value, fam: '' }, t.value ? { view: 'graphs' } : {});  // the matches fill the one row
   else if (d.s) { S[d.s] = t.type === 'checkbox' ? t.checked : t.value; if (d.s === 'priced' && S.priced) S.apiOnly = false; }
   else if (d.range) S.ranges[d.range][d.side] = t.value;
@@ -4045,7 +4197,7 @@ function announce(count) {
   const marks = [
     picked(now) !== picked(was) && '#hidenote', now.trim && !was.trim && '#trimnote',
     now.x !== was.x && '#xbtn', now.y !== was.y && '#ybtn', count !== was.count && '#count',
-    now.xscale !== was.xscale && '#scalex', now.yscale !== was.yscale && '#scaley', now.tier !== was.tier && '#tierbtn', (now.apiOnly !== was.apiOnly || now.priced !== was.priced) && '#apiseg', (now.bars !== was.bars || now.vert !== was.vert) && '#kind',
+    now.xscale !== was.xscale && '#scalex', now.yscale !== was.yscale && '#scaley', (now.tier !== was.tier || now.apiOnly !== was.apiOnly || now.priced !== was.priced) && '#pricebtn', (now.bars !== was.bars || now.vert !== was.vert) && '#kind',
     now.pins.length > was.pins.length && '#pinchip', now.tab !== was.tab && at('#tabs', 'id', now.tab),
     ...joined.map(model => at('#legend', 'chip', model)),
     ...['x', 'y'].flatMap(a => added('t' + a).map(k => at('#subbar', 'chip', `${a} ${k}`))),
@@ -4099,31 +4251,39 @@ function fitHud() {
   const key = innerWidth + [...HUD_GROUPS, $('pricebars'), $('bars3')].map(g => (g.hidden ? 'h' : 'v') + (g.dataset.off ?? '')).join('') + hint.hidden;
   if (key === hudKey) return;
   hudKey = key;
-  for (const g of HUD_GROUPS) { mid.append(g); g.hidden = g.dataset.off === '1'; }
-  setHidden(more, true);
+  // `data-more`: set once in a while, so always in the menu; the row keeps what is changed all the time
+  for (const g of HUD_GROUPS) { (g.dataset.more ? pop : mid).append(g); g.hidden = g.dataset.off === '1'; }
+  setHidden(more, !HUD_GROUPS.some(g => g.dataset.more && !g.hidden));
   hint.style.display = '';
   const wrapped = () => $('xgroup').offsetTop > $('kind').offsetTop + 4;
   if (!wrapped()) return;
   hint.style.display = 'none';
   if (!wrapped()) return;
   setHidden(more, false);
-  for (const g of HUD_GROUPS.filter(g => !g.hidden).sort((a, b) => b.dataset.pri - a.dataset.pri)) {
+  for (const g of HUD_GROUPS.filter(g => !g.hidden && !g.dataset.more).sort((a, b) => b.dataset.pri - a.dataset.pri)) {
     if (!wrapped()) break;
     pop.prepend(g);
   }
   if (!pop.children.length) setHidden(more, true);
 }
+// a setting inside More is never on unseen: the button counts those that are not as they come
+function syncMore() {
+  const set = (S.geo.length > 0) + (S.open !== DEFAULT.open) + (S.retired !== DEFAULT.retired) + (speedTier !== 'std');
+  setText($('moresetbtn'), set ? `More · ${set} ▾` : 'More ▾');
+  setAttr($('moresetbtn'), 'aria-pressed', set > 0);
+}
 function syncMenu(chosen) {
   const key = read(['labels', 'trim', 'frontier', 'lines', 'efforts', 'open', 'retired', 'geo', 'topN', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
-  // the plan price button: what every lab is priced on, and what the next click gives
-  setText($('tierbtn'), S.tier ? '$' + S.tier : '$ top');
-  setAttr($('tierbtn'), 'aria-pressed', S.tier > 0);
-  setTitle($('tierbtn'), `Subscription plan on every lab: ${S.tier ? `the plan nearest $${S.tier} a month` : 'its own top plan, up to $200 a month'}. Click for ${nextTier() ? `$${nextTier()}` : 'each lab\'s top plan'} (Filters, under Sub plans, has the rest)`);
+  // the price button says what every price on the page is
+  const basis = basisOf();
+  put($('pricebtn'), `<small>Price</small>${basis === 'api' ? 'API rates' : S.tier ? `$${S.tier} plans` : 'Top plans'}${L.on ? ' + mine' : ''}`);
+  setAttr($('pricebtn'), 'aria-pressed', basis !== 'both' || S.tier !== DEFAULT.tier || L.on);
+  for (const el of $('ptiers').children) setAttr(el, 'aria-pressed', +el.dataset.id === S.tier);
   setAttr($('localbtn'), 'aria-pressed', L.on);
-  setText($('localbtn'), L.on ? 'Local ON' : 'Local');
-  setTitle($('localbtn'), `Local rig: ${L.name}. ${L.on ? 'ON: open models use local electricity pricing and speed charts/Tok/s bars show Local alongside API/Sub.' : 'Click to price open models on your local hardware and show Local speeds alongside API/Sub.'} Right-click to tune your rig`);
+  setText($('localbtn'), L.on ? 'On' : 'Off');
+  setTitle($('localbtn'), `${L.name}. ${L.on ? 'On: open models are priced at your electricity cost, and speed charts show them on your rig too' : 'Price open models on your own hardware, and show their speed on it'}`);
   setAttr($('topcompare'), 'aria-pressed', chosen > 0 || S.view === 'compare');
   setText($('topcompare'), chosen ? `Compare ${chosen}` : 'Compare');
   for (const el of $('apiseg').children) setAttr(el, 'aria-pressed', el.dataset.id === basisOf());
@@ -4166,6 +4326,7 @@ function render(step = false, fromLive = false) {
   setText($('comparetext'), chosen ? `Compare ${chosen}` : 'Compare');
   setAttr($('comparebtn'), 'aria-pressed', chosen > 0);
   syncMenu(chosen);
+  syncMore();
   if (liveSpeedOn && !fromLive) refreshLiveSpeeds();
   setText($('count'), list.length);
   UX.forget();
@@ -4268,7 +4429,6 @@ syncLiveUi();
 if (liveSpeedOn) refreshLiveSpeeds();
 setTimeout(checkFreshData, 1500);
 performance.mark('aa:ready');
-if (!store.get('aa-met-compare') && !comparing()) $('viewmenu').classList.add('fresh');
 
 // ---- Lazy-Loaded Animation & Video Export Studio Bridge ----
 const EXPORT_URL = 'export.js';

@@ -287,6 +287,7 @@ const Chart = (() => {
   // further out, joined to the dot by a thin leader; only the strongest models are worth one
   const LED = [[0, -18, 16], [1, -18, 16], [0, 27, 16], [1, 27, 16], [0, -32, 12], [1, -32, 12], [0, 41, 12], [1, 41, 12]];
   const LEADS = 12;
+  const FAR_NAMES = 6;  // how many far dots are named, strongest first: more is a wall of text at the edge, and hovering names any of them
   // a far outlier's name goes on the side of its dot away from its arrow, level with it and nowhere else: a name above or below
   // its dot, among the dozens in the strip, was a name nobody could tell the dot of (Muse Wonder), so it goes unsaid instead
   const AGAINST = [[1, 4]], WITH = [[0, 4]];
@@ -322,7 +323,8 @@ const Chart = (() => {
     // one scale (a domain ECI against ECI) have no trade-off between them: they get a line of equality instead.
     const twin = !!x.scale && x.scale === y.scale, way = c => c.low || c.f === 'd' ? -1 : 1;
     const front = compare || twin ? [] : frontier(every, way(x), way(y)), onFront = new Set(front);
-    const points = every.filter(p => onFront.has(p) || keep(p.r)), edge = new Map(), tail = new Set();
+    let points = every.filter(p => onFront.has(p) || keep(p.r));
+    const edge = new Map(), tail = new Set();
     // A far outlier is still drawn: it sits in the room kept for it at the end of the chart that it lies beyond, with one arrow, and it
     // does not stretch the chart. Only the horizontal axis is treated so: the vertical one keeps
     // its origin and every dot. The chart is for the frontier, so while it is shown the axis is fitted to it, with
@@ -347,6 +349,7 @@ const Chart = (() => {
       for (const p of gone) { const way = at(p) > k1 ? 1 : at(p) < k0 ? -1 : 0; if (way > 0 && mode.x === 'toe') tail.add(p); else if (way) edge.set(p, [way, 0, 0]); }  // on a toe axis the dots past the end are in its tail: no arrow
     }
     const far = [...edge.keys()].map(p => p.r);
+    if (!big && edge.size) { points = points.filter(p => !edge.has(p)); edge.clear(); }  // a small chart is a glance at the frontier: the far dots, a column of arrows there, are the large one's
     const iw = Math.max(10, w - m.l - m.r), ih = Math.max(10, h - m.t - m.b);
     // What paint.js draws: geometry in pixels, nothing about colour schemes or the page. `dots` are in drawing order.
     const scene = { w, h, big: !!big, area: { l: m.l, t: m.t, w: iw, h: ih }, empty: '', gridX: [], gridY: [], ticks: [], twin: null,
@@ -581,10 +584,12 @@ const Chart = (() => {
             else if (p.r.tier) place(p, `(${p.r.tier})`);
           }
           // then every other model once, at its best dot with a place that covers nothing
-          let leads = 0;  // families come strongest first
+          let leads = 0, farNamed = 0;  // families come strongest first
           for (const list of families()) if (!named.has(list[0].r.model)) {
             const best = [...list].sort((a, b) => (b.y - a.y) * (y.low ? -1 : 1));
-            if (!best.some(p => label(p, lineName(p), NEAR, true)) && leads < LEADS) best.some(p => label(p, lineName(p), LED, true) && ++leads);
+            if (best.every(p => edge.has(p)) && farNamed >= FAR_NAMES) continue;
+            if (best.some(p => (!edge.has(p) || farNamed < FAR_NAMES) && label(p, lineName(p), NEAR, true) && (farNamed += edge.has(p), true))) continue;
+            if (leads < LEADS) best.some(p => !edge.has(p) && label(p, lineName(p), LED, true) && ++leads);
           }
         }
       }
