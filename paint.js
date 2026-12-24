@@ -1032,18 +1032,79 @@ const Paint = (() => {
     const ctxs = new WeakMap(); // canvas -> GL state
     let supported = null;
 
-    function compile(gl, vs, fs) {
+    // Asking a program how its compiling went stops the page until the graphics driver is done with it: 0.9 s on a first visit (D3D compiles
+    // the blur's loops slowly, and keeps the result for the next). So every program is started first, nothing is asked, and the browser says
+    // when they are all done (KHR_parallel_shader_compile). Until then the charts are drawn by the 2D painter.
+    const SOURCES = () => [[LINE_V, LINE_F], [DOT_V, DOT_F], [SPRITE_V, SPRITE_F], [RECT_V, RECT_F], [FULL_V, ADD_F], [FULL_V, RESOLVE_F]];
+    const compile = gl => SOURCES().map(([vs, fs]) => {
       const p = gl.createProgram();
       for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
         const s = gl.createShader(type);
         gl.shaderSource(s, src);
         gl.compileShader(s);
-        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
         gl.attachShader(p, s);
       }
       gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
       return p;
+    });
+    const linked = (gl, programs) => {
+      for (const p of programs) if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      return programs;
+    };
+    const CONTEXT = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' };
+    const compiled = new WeakMap();  // canvas -> its programs, started ahead of it being wanted
+    let spare = null, waiting = new Map(), polling = 0;  // the canvas being made ready, and what to do (by host) once it is
+    function prepare() {
+      if (spare || !canUse()) return;
+      const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2', CONTEXT);
+      if (!gl || !gl.getExtension('EXT_color_buffer_float')) { supported = false; return; }
+      const programs = compile(gl);
+      compiled.set(canvas, programs);
+      spare = { canvas, gl, programs, ext: gl.getExtension('KHR_parallel_shader_compile'), since: performance.now() };
+    }
+    const spareReady = () => spare.ext ? spare.programs.every(p => spare.gl.getProgramParameter(p, spare.ext.COMPLETION_STATUS_KHR)) : performance.now() - spare.since > 200;
+    // a canvas whose programs are ready, or null: `then` is called when there is one
+    const HOLD = 250;  // ms from the first chart to the start of the compiling
+    let phase = 0;  // 0: no chart yet; 1: the first is on its way to the screen; 2: GL may start
+    function take(host, then) {
+      // Compiling holds up the graphics process too, and with it every frame not yet shown: the first chart is drawn without GL, and GL starts a
+      // moment after it, however often the page draws in between.
+      if (phase < 2) {
+        waiting.set(host, then);
+        if (!phase) {
+          phase = 1;
+          requestAnimationFrame(() => setTimeout(() => {
+            phase = 2;
+            prepare();
+            const todo = [...waiting.values()];
+            waiting = new Map();
+            todo.forEach(f => f());
+          }, HOLD));
+        }
+        return null;
+      }
+      prepare();
+      if (!spare) return null;
+      if (!spareReady()) {
+        waiting.set(host, then);
+        polling ||= setInterval(() => {
+          if (!spareReady()) return;
+          clearInterval(polling);
+          polling = 0;
+          const todo = [...waiting.values()];
+          waiting = new Map();
+          todo.forEach(f => f());
+        }, 16);
+        return null;
+      }
+      const { canvas } = spare;
+      waiting.delete(host);
+      spare = null;
+      setTimeout(prepare, 1500);  // the next (the bars have a canvas of their own), once the page is quiet
+      canvas._gl = true;
+      if (initCanvas(canvas)) return canvas;
+      supported = false;
+      return null;
     }
 
     function canUse() {
@@ -1065,21 +1126,15 @@ const Paint = (() => {
       return supported;
     }
 
+    const may = () => phase === 2 ? canUse() : !timing.noGl;  // before the first chart is up, not worth the wait to find out
+
     function initCanvas(canvas) {
       let st = ctxs.get(canvas);
       if (st) return st;
       try {
-        const gl = canvas.getContext('webgl2', {
-          alpha: false, antialias: false, depth: false, stencil: false,
-          preserveDrawingBuffer: true, powerPreference: 'high-performance',
-        });
+        const gl = canvas.getContext('webgl2', CONTEXT);
         if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
-        const lineP = compile(gl, LINE_V, LINE_F);
-        const dotP = compile(gl, DOT_V, DOT_F);
-        const sprP = compile(gl, SPRITE_V, SPRITE_F);
-        const rectP = compile(gl, RECT_V, RECT_F);
-        const addP = compile(gl, FULL_V, ADD_F);
-        const resP = compile(gl, FULL_V, RESOLVE_F);
+        const [lineP, dotP, sprP, rectP, addP, resP] = linked(gl, compiled.get(canvas) ?? compile(gl));
         const loc = (p, names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
 
         const mkInstVao = (strideFloats, layout) => {
@@ -1307,7 +1362,7 @@ const Paint = (() => {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
-    return { canUse, initCanvas, ensureSize, checkAtlas, atlasEntry, flushLines, flushDots, flushSprites, flushRects, addSlice, resolve };
+    return { canUse, may, take, initCanvas, ensureSize, checkAtlas, atlasEntry, flushLines, flushDots, flushSprites, flushRects, addSlice, resolve };
   })();
 
   // ---- Mounting & Runtime Animation State ----
@@ -1342,11 +1397,11 @@ const Paint = (() => {
 
   function mount(host, drawing, label = '') {
     const scene = drawing.scene;
-    const wantGl = scene.big && GL.canUse();
-    let canvas = host.firstElementChild;
+    let wantGl = scene.big && GL.may(), canvas = host.firstElementChild, made = null;
+    if (wantGl && !canvas?._gl) wantGl = !!(made = GL.take(host, () => { if (runs.has(scene) && scenes.get(host.firstElementChild) === scene) mount(host, drawing, label); }));
     if (!(canvas instanceof HTMLCanvasElement) || !!canvas._gl !== wantGl) {
       if (canvas) { scenes.delete(canvas); watcher.unobserve(canvas); }
-      canvas = document.createElement('canvas');
+      canvas = made ?? document.createElement('canvas');
       canvas._gl = wantGl;
       host.replaceChildren(canvas);
       watcher.observe(canvas);
@@ -2569,9 +2624,10 @@ const Paint = (() => {
     ctx.closePath();
   }
 
+  // The large chart here is the first one of a visit, or a browser without WebGL: on a software canvas, which the first frame need not wait for the graphics card to show
   function paint2D(canvas, scene, now, ov = null) {
     const began = performance.now();
-    const ctx = canvas.getContext('2d'), dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
+    const ctx = canvas.getContext('2d', scene.big ? SPRITE_CTX : undefined), dark = ov?.dark ?? night.matches, pal = ov?.dark !== undefined ? paletteFor(dark) : colours();
     const dpr = ov?.dpr ?? (devicePixelRatio || 1), n = dark ? 1 : 0, a = scene.area;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (ov) { ctx.fillStyle = pal.bg; ctx.fillRect(0, 0, scene.w, scene.h); }
@@ -2907,10 +2963,11 @@ const Paint = (() => {
 
   function mountBars(host, scene) {
     let canvas = host.querySelector(':scope > canvas.bar-canvas');
-    const wantGl = GL.canUse();
+    let wantGl = GL.may(), made = null;
+    if (wantGl && !canvas?._gl) wantGl = !!(made = GL.take(host, () => { if (barScenes.get(canvas)?.scene === scene) mountBars(host, scene); }));
     if (!canvas || !!canvas._gl !== wantGl) {
       if (canvas) { barScenes.delete(canvas); canvas.remove(); }
-      canvas = document.createElement('canvas');
+      canvas = made ?? document.createElement('canvas');
       canvas.className = 'bar-canvas';
       canvas._gl = wantGl;
       host.append(canvas);
@@ -3326,7 +3383,7 @@ const Paint = (() => {
   function paintBars2D(canvas, bs, now, ov = null) {
     skin(ov?.dark ?? night.matches);
     const began = performance.now();
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', SPRITE_CTX);
     const dpr = ov?.dpr ?? (devicePixelRatio || 1);
     const sc = bs.scene, items = sc.items, npan = sc.panels.length;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

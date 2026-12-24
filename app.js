@@ -1,5 +1,16 @@
 // State, filtering, charts, model comparison, the benchmark grid, table, filters, metric picker and saved views.
-const { updated, rows } = DATA;
+function unpack(cells, rows) {  // columns into rows (pack.py's `columns` has the format)
+  for (const k in cells) {
+    const [steps, values] = cells[k];
+    let at = -1, n = 0;
+    for (const step of steps.split(' ')) {
+      if (step[0] === '+') for (let run = step.length > 1 ? parseInt(step.slice(1), 36) : 1; run; run--) rows[++at][k] = values[n++];
+      else rows[at += parseInt(step, 36)][k] = values[n++];
+    }
+  }
+  return rows;
+}
+const { updated } = DATA, rows = DATA.rows ?? unpack(DATA.cells, Array.from({ length: DATA.n }, () => ({})));
 const extra = typeof PRIORS === 'undefined' ? { date: '', cols: [], labs: [], plans: [], plan: {}, rows: {} } : PRIORS;
 const epoch = typeof EPOCH === 'undefined' ? { date: '', inputs: [], models: [] } : EPOCH;
 // ARC-AGI-3 per AA row and OSWorld 2 per Epoch model, from their publishers' own leaderboards
@@ -59,7 +70,10 @@ if (extra.plans.length) for (const c of [...COL.values()]) if (c.k.endsWith('.$'
 const label = k => COL.get(k).l;
 const plottable = k => COL.has(k) && COL.get(k).f !== 't';
 
-for (const r of rows) Object.assign(r, extra.rows[r.slug], boards.rows[r.slug]);
+// Packed, the results come by column (pack.py): each metric with the rows it is known for, as steps from one row to the next, and their values. Read
+// straight into the rows, with no object per row in between. Unpacked, they are a row each.
+if (extra.cells) unpack(extra.cells, rows);
+for (const r of rows) Object.assign(r, extra.rows?.[r.slug], boards.rows[r.slug]);
 const bySlug = new Map(rows.map(r => [r.slug, r]));
 
 // One row per model Epoch scores, strongest first. Where it is also an AA model, it is that model (hiding
@@ -897,26 +911,29 @@ function applySpeeds() {
 }
 
 let localFitCount = 0, localPriced = 0;
-function applyPlans() {
+function applyPlans(speedsToo = true) {  // false when only the plans have changed
   dataVersion++;
   searchText.clear();
-  presence.clear();
+  for (const p of presence.values()) for (const k of p.bits.keys()) if (!FIXED.has(k)) p.bits.delete(k);
   cellCache = new WeakMap();
-  applySpeeds();
+  if (speedsToo) applySpeeds();
   localFitCount = localPriced = 0;
   fitLocal();
+  let nth = 0;
   for (const r of [...rows, ...ecis]) {
+    const listed = nth++ < rows.length;
     if (!r._api) {
       r._api = { cost: r.cost, run_cost: r.run_cost, price_out: r.price_out };
-      for (const [own] of OWN_SUB) if (r[own] !== undefined) r._api[own] = r[own];
+      r._own = [];  // the few benchmarks whose cost this row has: going over all 132 for every row was most of a change of plan
+      for (const pair of OWN_SUB) if (Number.isFinite(r[pair[0]])) { r._own.push(pair); r._api[pair[0]] = r[pair[0]]; }
     } else {
       for (const k of ['cost', 'run_cost', 'price_out']) if (r._api[k] !== undefined) r[k] = r._api[k]; else delete r[k];
-      for (const [own] of OWN_SUB) if (r._api[own] !== undefined) r[own] = r._api[own]; else delete r[own];
+      for (const [own] of r._own) r[own] = r._api[own];
     }
     const tier = r.activeTier, apiMult = tier?.apiMult || 1;
     if (apiMult !== 1) {
       for (const k of ['cost', 'run_cost', 'price_out']) if (r[k] !== undefined) r[k] *= apiMult;
-      for (const [own] of OWN_SUB) if (r[own] !== undefined) r[own] *= apiMult;
+      for (const [own] of r._own) r[own] *= apiMult;
     }
     const p = extra.plans[extra.plan[r.slug]];
     let name = p && (Object.hasOwn(offersOf(p), S.plans[p.lab]) ? S.plans[p.lab] : ownPlan(p, S.tier));
@@ -938,14 +955,14 @@ function applyPlans() {
     const effShare = share * subMult;
     const derived = { sub_cost: r.cost * effShare, sub_run: r.run_cost * effShare, sub_x: name ? 1 / (share * (tier?.planMult || 1)) : undefined, sub_fee: fee, sub_tasks: fee / (r.cost * effShare) };
     for (const [k, v] of Object.entries(derived)) if (Number.isFinite(v)) r[k] = v; else delete r[k];
-    for (const [own, twin] of OWN_SUB) { const v = r[own] * effShare; if (Number.isFinite(v)) r[twin] = v; else delete r[twin]; }
+    for (const [own, twin] of r._own) r[twin] = r[own] * effShare;
     if (name) r.plan = name; else delete r.plan;
     r.planNote = note || '';
     const loc = estimateLocal(r);
     r.localFit = !!loc;
     r.localUsed = false;
     if (loc) {
-      if (rows.includes(r)) { localFitCount++; if (loc.cost !== undefined) localPriced++; }
+      if (listed) { localFitCount++; if (loc.cost !== undefined) localPriced++; }
       r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
       r.localMeasured = loc.measured; r.localGb = loc.wGb; r.localRamFrac = loc.ramFrac; r.localFitTps = loc.fitTps;
       if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
@@ -957,7 +974,7 @@ function applyPlans() {
           const ratio = r._api.cost > 0 ? loc.cost / r._api.cost : null;
           r.cost = r.sub_cost = loc.cost;
           if (ratio != null && Number.isFinite(r._api.run_cost)) r.run_cost = r.sub_run = r._api.run_cost * ratio;
-          for (const [own, twin] of OWN_SUB) if (ratio != null && Number.isFinite(r._api[own])) r[own] = r[twin] = r._api[own] * ratio;
+          if (ratio != null) for (const [own, twin] of r._own) r[own] = r[twin] = r._api[own] * ratio;
         }
         r.plan = 'Local';
         r.planNote = loc.note;
@@ -1352,7 +1369,7 @@ function prepareStage() {
 }
 // The ground the frontier covers, and which corner is the good one. It is the page's own element over the canvas, which has no part in the
 // glide: it goes as a chart starts to move and comes back once the dots have landed.
-let glowing = '';
+let glowing = '', glowFade = null;
 function drawGlow(drawing, cx, cy) {
   const front = !S.bars && drawing.scene?.front, better = $('better'), corner = !!front && cx.f !== 'd', d = [];
   const right = !cx.low && cx.f !== 'd', up = !cy.low;  // which way is better
@@ -1373,8 +1390,8 @@ function drawGlow(drawing, cx, cy) {
   el.lastElementChild.setAttribute('d', path);
   $('glowfill').setAttribute('y1', up ? 0 : 1);
   $('glowfill').setAttribute('y2', up ? 1 : 0);
-  el.getAnimations().forEach(a => a.cancel());
-  if (UX.smooth()) el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: 520 / Paint.timing.speed, easing: 'ease-out' });
+  glowFade?.cancel();
+  if (UX.smooth()) glowFade = el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: 520 / Paint.timing.speed, easing: 'ease-out' });
 }
 const fade = (stops, to) => stops ? `linear-gradient(${to}, ${stops})` : 'none';  // a ramp's colour stops as a gradient
 function drawLarge(x = S.x, y = S.y) {
@@ -2394,6 +2411,7 @@ const SPARSE = 3;  // a chart needs this many models with both values; fewer are
 // Whether a chart has the models to be drawn is asked of every benchmark in the grid at each change to the filters, so
 // which rows hold a value of each metric is kept as one bit per row, made once (and again when the plans change). The
 // rows a chart is drawn from are a mask of the same kind, so the question is a few words ANDed together.
+const FIXED = new Set(scores.filter(c => c.g !== 'Serving & cost').map(c => c.k));  // a benchmark's scores: no plan, speed or rig changes which rows have them
 const presence = new Map();  // pool -> { at: row -> its bit, bits: metric -> the rows that hold it }
 const presenceOf = pool => presence.get(pool) ?? presence.set(pool, { at: new Map(pool.map((r, i) => [r, i])), bits: new Map() }).get(pool);
 function bitsOf(pool, k) {
@@ -2562,7 +2580,7 @@ function buildTiles(mode, searching, pairing) {
     tiles = S.ty.flatMap(y => S.tx.map(x => {
       if (x === y) return null;
       const memo = ['pair', x, y].join('\u0001');
-      return { x, y, html: tileHtml.get(memo) ?? tileHtml.set(memo, `<div class="tile" data-x="${esc(x)}" data-y="${esc(y)}" tabindex="0" role="button" aria-label="Chart large"><b>${esc(label(x))} <small>vs</small> ${esc(label(y))}</b><div class="plot"></div></div>`).get(memo) };
+      return { x, y, html: tileHtml.get(memo) ?? tileHtml.set(memo, `<div class="tile far" data-x="${esc(x)}" data-y="${esc(y)}" tabindex="0" role="button" aria-label="Chart large"><b>${esc(label(x))} <small>vs</small> ${esc(label(y))}</b><div class="plot"></div></div>`).get(memo) };
     }));
   } else {
     const { all, html, one } = railOf(searching);
@@ -2588,7 +2606,7 @@ function buildTiles(mode, searching, pairing) {
         else {
           const memo = [id, x, y, own].join('\u0001');
           let html = tileHtml.get(memo);
-          if (html === undefined) tileHtml.set(memo, html = `<div class="tile" data-x="${esc(x)}" data-y="${esc(y)}" tabindex="0" role="button" aria-label="Chart large"><b${note ? ` title="${esc(note)}"` : ''}>${esc(name ?? c.l.replace(/ · (ECI|cyber) input$/, ''))} <small>${esc(aside)}</small></b><div class="plot"></div></div>`);
+          if (html === undefined) tileHtml.set(memo, html = `<div class="tile far" data-x="${esc(x)}" data-y="${esc(y)}" tabindex="0" role="button" aria-label="Chart large"><b${note ? ` title="${esc(note)}"` : ''}>${esc(name ?? c.l.replace(/ · (ECI|cyber) input$/, ''))} <small>${esc(aside)}</small></b><div class="plot"></div></div>`);
           run.push({ x, y, html });
         }
       }
@@ -2652,12 +2670,12 @@ function buildTiles(mode, searching, pairing) {
     : !pairing && !tiles.length ? 'No benchmark matches.' : '');
   if (mode === 'table' || mode === 'compare') return;
   // a category can hold dozens of charts, so each is drawn as it comes near the screen
+  farWatcher ??= new IntersectionObserver(entries => { for (const e of entries) e.target.classList.toggle('far', !e.isIntersecting); }, { root: $('shelf'), rootMargin: '1600px' });
   watcher ??= new IntersectionObserver(entries => {
     for (const e of entries) if (e.isIntersecting) near.add(e.target); else near.delete(e.target);
     drawNear();
   }, { root: $('shelf'), rootMargin: '300px' });
-  farWatcher ??= new IntersectionObserver(entries => { for (const e of entries) e.target.classList.toggle('far', !e.isIntersecting); }, { root: $('shelf'), rootMargin: '1600px' });
-  for (const tile of $('tiles').querySelectorAll('.tile')) if (!observed.has(tile)) { observed.add(tile); watcher.observe(tile); farWatcher.observe(tile); }
+  for (const tile of $('tiles').querySelectorAll('.tile')) if (!observed.has(tile)) { observed.add(tile); farWatcher.observe(tile); watcher.observe(tile); }
 }
 // Those near the screen are drawn unless they already show what the key says they should. It is asked again after
 // any change to the grid, since a chart that was current may not be now.
@@ -2795,6 +2813,17 @@ function question(text) {
 // Every current benchmark both have a score on, each model at its best published one whatever the effort (sources test different levels, so one
 // level would miss a quarter of them), the widest lead first: a lead is measured in that benchmark's own spread, since points and Elo do not compare.
 const epochRow = new Map(ecis.map(r => [r.model, r]));
+const spreads = new Map();
+function spreadOf(k) {  // the standard deviation of a benchmark's scores, worked out once
+  let spread = spreads.get(k);
+  if (spread === undefined) {
+    let n = 0, sum = 0, squares = 0;
+    for (const r of poolOf(k)) { const v = r[k]; if (Number.isFinite(v)) { n++; sum += v; } }
+    for (const r of poolOf(k)) { const v = r[k]; if (Number.isFinite(v)) squares += (v - sum / n) ** 2; }
+    spreads.set(k, spread = Math.sqrt(squares / n) || 1);
+  }
+  return spread;
+}
 function faceOff(a, b, topic) {
   const best = (model, c) => {
     let top;
@@ -2808,8 +2837,7 @@ function faceOff(a, b, topic) {
     if (tab ? section(c) !== tab && !(tab === 'Indexes' && INDEXES.includes(c.k)) : !words.every(w => `${c.l} ${section(c)}`.toLowerCase().includes(w))) continue;
     const ra = best(a, c), rb = best(b, c);
     if (!ra || !rb) continue;
-    const va = ra[c.k], vb = rb[c.k], seen = poolOf(c.k).map(r => r[c.k]).filter(Number.isFinite), mean = seen.reduce((s, v) => s + v, 0) / seen.length;
-    const spread = Math.sqrt(seen.reduce((s, v) => s + (v - mean) ** 2, 0) / seen.length) || 1;
+    const va = ra[c.k], vb = rb[c.k], spread = spreadOf(c.k);
     out.push({ c, ra, rb, lead: show(ra, c.k) === show(rb, c.k) ? 0 : (va - vb) * (c.low ? -1 : 1) / spread });
   }
   return out.sort((x, y) => Math.abs(y.lead) - Math.abs(x.lead));
@@ -4010,8 +4038,8 @@ const ACTIONS = {  // returning false means nothing changed yet
   rmcol: el => { S.cols = S.cols.filter(k => k !== el.dataset.id); },
   cols: () => { S.cols = [...DEFAULT.cols]; },
   addrange: el => (pickMetric(el, k => { S.ranges[k] ??= ['', '']; }), false),
-  tier: el => { const tier = +el.dataset.id; if (S.tier === tier) return false; S.tier = tier; S.plans = {}; applyPlans(); },  // a price puts every lab on its plan near it, over any pick of its own
-  nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(); },  // the button on the page: Top, $20, $100, $200, and round again
+  tier: el => { const tier = +el.dataset.id; if (S.tier === tier) return false; S.tier = tier; S.plans = {}; applyPlans(false); },  // a price puts every lab on its plan near it, over any pick of its own
+  nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(false); },  // the button on the page: Top, $20, $100, $200, and round again
   rmrange: el => { delete S.ranges[el.dataset.id]; },
   reset: () => { for (const k of ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
   resetall: () => { S = clean(null); applyPlans(); },

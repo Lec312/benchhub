@@ -14,7 +14,7 @@ smallest requests, and that a returning visitor mostly does not need the network
 A file's name holds its hash, so a name is never reused for different bytes: the browser and the worker may keep
 it for good, and a new build brings new names. --minify shrinks the three with esbuild (needs npx and the network).
 """
-import hashlib, pathlib, re, shutil, subprocess, sys
+import hashlib, json, pathlib, re, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).parent
 ESBUILD = 'esbuild@0.28.2'
@@ -28,6 +28,49 @@ def minify(text, loader):
                           input=text, capture_output=True, text=True, encoding='utf-8')
     if done.returncode: sys.exit(done.stderr)
     return done.stdout
+
+
+def columns(rows, order):
+    """Rows ({row name: {metric: value}}) as {metric: [steps, values]}: the rows a metric is known for, in order, as base-36 steps from one to the
+    next ('+' is a step of one and '+a' ten of them), and its value in each. Most of a row is the names of its metrics, which this says once: the
+    benchmark results are half the download and a fifth of the parsing. `unpack` in app.js reads it."""
+    cells = {}
+    for at, name in enumerate(order):
+        for k, v in rows.get(name, {}).items():
+            cells.setdefault(k, ([], []))
+            cells[k][0].append(at)
+            cells[k][1].append(v)
+    digits = '0123456789abcdefghijklmnopqrstuvwxyz'
+    def base36(n):
+        s = ''
+        while n: n, d = divmod(n, 36); s = digits[d] + s
+        return s
+    def steps(ats):
+        out, run, last = [], 0, -1
+        for at in ats + [None]:
+            if at is not None and at == last + 1: run += 1
+            else:
+                if run: out.append('+' + (base36(run) if run > 1 else ''))
+                run = 0
+                if at is not None: out.append(base36(at - last))
+            last = at
+        return ' '.join(out)
+    return {k: [steps(ats), values] for k, (ats, values) in cells.items()}
+
+
+def by_column(name, text, order):
+    """data.js and priors.js with their rows by column. A file not shaped as build.py writes it is left as it is."""
+    m = re.fullmatch(r'(?s)(.*?const (?:DATA|PRIORS) = )(\{.*\});?\s*', text)
+    held = json.loads(m[2])
+    if name == 'data.js':
+        names = [r['slug'] for r in held['rows']]
+        held['cells'], held['n'] = columns({r['slug']: r for r in held.pop('rows')}, names), len(names)
+    else:
+        if set(held['rows']) - set(order): sys.exit('priors.js has rows that data.js does not')
+        held['cells'] = columns(held.pop('rows'), order)
+        names = order
+    packed = json.dumps(held, ensure_ascii=False, separators=(',', ':')).replace('\\', '\\\\').replace("'", "\\'").replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
+    return f"{m[1]}JSON.parse('{packed}');\n", names
 
 
 def pack(out, shrink):
@@ -53,7 +96,12 @@ def pack(out, shrink):
         named['export'] = exp_name
         code_text = code_text.replace("const EXPORT_URL = 'export.js'", f"const EXPORT_URL = {exp_name!r}", 1)
 
-    parts = {'style': (style, 'css'), 'data': (joined(data), 'js'), 'code': (code_text, 'js')}
+    order, held = [], []
+    for f in data:  # data.js first: its rows are the ones priors.js speaks of
+        text = (ROOT / f).read_text(encoding='utf-8').strip()
+        if f in ('data.js', 'priors.js'): text, order = by_column(f, text, order)
+        held.append(text)
+    parts = {'style': (style, 'css'), 'data': (';\n'.join(held) + '\n', 'js'), 'code': (code_text, 'js')}
     for kind, (text, ext) in parts.items():
         raw = (minify(text, ext) if shrink else text).encode('utf-8')
         named[kind] = f'{kind}.{hashlib.sha256(raw).hexdigest()[:10]}.{ext}'
