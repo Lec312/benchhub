@@ -1409,7 +1409,7 @@ function drawGlow(drawing, cx, cy) {
   $('glowfill').setAttribute('y1', up ? 0 : 1);
   $('glowfill').setAttribute('y2', up ? 1 : 0);
   glowFade?.cancel();
-  if (UX.smooth()) glowFade = el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: 520 / Paint.timing.speed, easing: 'ease-out' });
+  if (UX.smooth()) glowFade = el.animate([{ opacity: 0 }, { opacity: 0, offset: 0.4 }, { opacity: 1 }], { duration: 300 / Paint.timing.speed, easing: 'ease-out' });
 }
 const fade = (stops, to) => stops ? `linear-gradient(${to}, ${stops})` : 'none';  // a ramp's colour stops as a gradient
 function drawLarge(x = S.x, y = S.y) {
@@ -1786,12 +1786,22 @@ function barList(points, cx, cy, base) {
   return { front, list: S.topN ? all.filter((p, i) => i < S.topN || keep.has(p.r.slug)) : all };
 }
 
-function drawBars(x, y) {
-  const box = $('bars'), cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y));
+function barModels(x, y) {
+  const cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y));
   const [atX, atY] = [reader(x), reader(y)];
   const points = [];
   for (const r of every) { const py = atY(r); if (Number.isFinite(py)) points.push({ r, x: atX(r), y: py }); }
-  const { front, list } = barList(points, cx, cy, base);
+  return barList(points, cx, cy, base);
+}
+// The bars' names, logos and figures are made while the page is quiet, so that the first switch from dots to bars does not wait for them.
+setTimeout(() => idly(() => {
+  if (S.bars || !stage?.get(poolOf(S.x, S.y))) return;
+  const { front, list } = barModels(S.x, S.y);
+  if (list.length) Paint.warmBars(makeBarScene(list, front, S.x, S.y, { w: Math.max(1, dims.w), availH: dims.h - dims.top - dims.bottom - 12 }).scene, () => !S.bars);
+}), 1500);
+
+function drawBars(x, y) {
+  const box = $('bars'), cx = COL.get(x), cy = COL.get(y), { every, base } = stage.get(poolOf(x, y)), { front, list } = barModels(x, y);
   box.toggleAttribute('data-vert', true);
   const modeChanged = !wasVert;
   // the bars sit between the two rows of controls, with a line of room for the notes when there are any. Sizes are the page's as last

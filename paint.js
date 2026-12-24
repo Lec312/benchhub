@@ -1053,16 +1053,26 @@ const Paint = (() => {
     };
     const CONTEXT = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' };
     const compiled = new WeakMap();  // canvas -> its programs, started ahead of it being wanted
-    let spare = null, waiting = new Map(), polling = 0;  // the canvas being made ready, and what to do (by host) once it is
+    let spare = null, taken = 0, waiting = new Map();  // the canvas being made ready, and what to do (by host) once it is
     function prepare() {
       if (spare || !canUse()) return;
       const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2', CONTEXT);
       if (!gl || !gl.getExtension('EXT_color_buffer_float')) { supported = false; return; }
-      const programs = compile(gl);
+      const programs = compile(gl), ext = gl.getExtension('KHR_parallel_shader_compile'), since = performance.now();
       compiled.set(canvas, programs);
-      spare = { canvas, gl, programs, ext: gl.getExtension('KHR_parallel_shader_compile'), since: performance.now() };
+      const made = spare = { canvas, ready: false };
+      // The first answer is always "not yet" (the question goes to another process), so it is asked here, ahead of the canvas being wanted,
+      // and all that a canvas needs is set up then as well.
+      const poll = setInterval(() => {
+        if (ext ? !programs.every(p => gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR)) : performance.now() - since < 200) return;
+        clearInterval(poll);
+        canvas._gl = true;
+        if (initCanvas(canvas)) made.ready = true; else { supported = false; spare = null; }
+        const todo = [...waiting.values()];
+        waiting = new Map();
+        todo.forEach(f => f());
+      }, 16);
     }
-    const spareReady = () => spare.ext ? spare.programs.every(p => spare.gl.getProgramParameter(p, spare.ext.COMPLETION_STATUS_KHR)) : performance.now() - spare.since > 200;
     // a canvas whose programs are ready, or null: `then` is called when there is one
     const HOLD = 250;  // ms from the first chart to the start of the compiling
     let phase = 0;  // 0: no chart yet; 1: the first is on its way to the screen; 2: GL may start
@@ -1085,26 +1095,12 @@ const Paint = (() => {
       }
       prepare();
       if (!spare) return null;
-      if (!spareReady()) {
-        waiting.set(host, then);
-        polling ||= setInterval(() => {
-          if (!spareReady()) return;
-          clearInterval(polling);
-          polling = 0;
-          const todo = [...waiting.values()];
-          waiting = new Map();
-          todo.forEach(f => f());
-        }, 16);
-        return null;
-      }
+      if (!spare.ready) { waiting.set(host, then); return null; }
       const { canvas } = spare;
       waiting.delete(host);
       spare = null;
-      setTimeout(prepare, 1500);  // the next (the bars have a canvas of their own), once the page is quiet
-      canvas._gl = true;
-      if (initCanvas(canvas)) return canvas;
-      supported = false;
-      return null;
+      if (!taken++) setTimeout(prepare, 400);  // one more, for the bars, once this one's first frames are out; past those two, none is made that nobody asked for
+      return canvas;
     }
 
     function canUse() {
@@ -1362,7 +1358,8 @@ const Paint = (() => {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
 
-    return { canUse, may, take, initCanvas, ensureSize, checkAtlas, atlasEntry, flushLines, flushDots, flushSprites, flushRects, addSlice, resolve };
+    const spareState = () => spare?.ready ? initCanvas(spare.canvas) : null;
+    return { spareState, canUse, may, take, initCanvas, ensureSize, checkAtlas, atlasEntry, flushLines, flushDots, flushSprites, flushRects, addSlice, resolve };
   })();
 
   // ---- Mounting & Runtime Animation State ----
@@ -3082,8 +3079,8 @@ const Paint = (() => {
   // label and figures then exist before the pan that brings it in, and none is made in the frame that shows it. They are made on the processor
   // and the atlas is left alone. A limit on how many there are, and on their pixels, keeps a dense screen from holding a hundred megabytes of them.
   const WARM_SPRITES = 1100, WARM_PIXELS = 24e6;
-  function warmBars(canvas, bs) {
-    const sc = bs.scene, items = sc.items, dpr = devicePixelRatio || 1, gen = spriteGen;
+  function warmBars(sc, wanted, ahead = false) {  // ahead: no bars are up yet, so the first view's sprites go to the canvas kept ready for them as well
+    const items = sc.items, dpr = devicePixelRatio || 1, gen = spriteGen;
     if (!items.length) return;
     const mid = Math.min(items.length - 1, Math.max(0, Math.round((sc.scroll + sc.w / 2 - sc.pad) / sc.step)));
     const order = [];
@@ -3092,9 +3089,11 @@ const Paint = (() => {
       if (d && mid - d >= 0) order.push(mid - d);
     }
     let at = 0, pixels = 0;
-    const area = sp => sp.canvas.width * sp.canvas.height;
+    const view = Math.ceil(sc.w / sc.step) + 1, st = ahead ? GL.spareState() : null;
+    if (st) GL.checkAtlas(st, dpr);
+    const area = sp => { if (st && at <= view) GL.atlasEntry(st, sp); return sp.canvas.width * sp.canvas.height; };
     const step = deadline => {
-      if (barScenes.get(canvas) !== bs || spriteGen !== gen || (devicePixelRatio || 1) !== dpr) return;  // another list, palette or density: not this one's to finish
+      if (!wanted() || spriteGen !== gen || (devicePixelRatio || 1) !== dpr) return;  // another list, palette or density: not this one's to finish
       for (let done = 0; at < order.length; done++) {
         if (done >= 2 && deadline && deadline.timeRemaining() < 2) break;
         if (sprites.size > WARM_SPRITES || pixels > WARM_PIXELS) return;
@@ -3489,7 +3488,7 @@ const Paint = (() => {
       if (!bs.dirty && !bs.busy) continue;
       if (canvas._gl) paintBarsGL(canvas, bs, now); else paintBars2D(canvas, bs, now);
       again ||= bs.busy;
-      if (canvas._gl && !bs.busy && !bs.moving && !bs.warmed) { bs.warmed = true; warmBars(canvas, bs); }
+      if (canvas._gl && !bs.busy && !bs.moving && !bs.warmed) { bs.warmed = true; warmBars(bs.scene, () => barScenes.get(canvas) === bs); }
     }
     for (const big of [true, false]) for (const [canvas, scene] of scenes) {
       if (canvas._studio) continue;
@@ -3565,5 +3564,5 @@ const Paint = (() => {
     },
   };
 
-  return { mount, mountBars, scrollBars, hoverBar, barAt, AA, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, studio };
+  return { mount, mountBars, warmBars: (scene, wanted) => { skin(night.matches); warmBars(scene, wanted, true); }, scrollBars, hoverBar, barAt, AA, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, studio };
 })();

@@ -30,7 +30,7 @@ const UX = (() => {
       box.append(button);
     }
     box.hidden = false;
-    animate(box, [{ opacity: 0, translate: '0 10px', filter: 'blur(3px)' }, { opacity: 1, translate: '0 0', filter: 'blur(0)' }], { duration: MOVE / Paint.timing.speed });
+    animate(box, [{ opacity: 0, translate: '0 10px' }, { opacity: 1, translate: '0 0' }], { duration: MOVE / Paint.timing.speed });
     clearTimeout(timer);
     const hide = () => {
       if (box.matches(':hover')) timer = setTimeout(hide, 1500); else box.hidden = true;
