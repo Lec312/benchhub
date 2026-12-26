@@ -1,0 +1,20 @@
+{
+  "updated": "2026-12-26T10:16:48Z",
+  "data": "2026-12-26 03:07 UTC",
+  "priors": "2026-12-26",
+  "epoch": "2026-12-23",
+  "boards": "2026-12-23",
+  "speeds": "2026-12-26 10:16 UTC",
+  "etags": {
+    "aa": "\"e607a00e6b786ba801516e1e4349854d\"",
+    "aa_releases": "\"ada7a462649244adfdc26bbced2abdd5\"",
+    "aa_providers": "\"261c474f7b90d1e5982b2650f6b05eb7\"",
+    "epoch": "\"74a2fe7a1ee971acb8bfd50471a7f7cb\"",
+    "epoch_cyber": "\"39bafe3fc20a7653d47ec75bda217f21\"",
+    "osworld": "\"6b2b9c95-5c80\"",
+    "posttrainbench": "\"6b2d32c8-17f8e\"",
+    "kernelbench": "\"3c8143fdd9b560d7297f91eda2e4767b\"",
+    "priors": "\"75a83c28d6ca4c45400a5bf8e5042fdbbefe444e1d89eadff3e16f61974d08dd\"",
+    "slopalytics": "\"c455ca7ff2d81273f87314ab2bca7d34\""
+  }
+}
