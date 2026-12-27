@@ -304,7 +304,8 @@ for (const c of scores) {
 // A chart of the grid is [across, up, what to call it, its name, what to know about it]; with no `across` it is
 // charted against what you pick (Sub $ at first). A row with no `up` is a heading.
 const known = list => list.filter(([x, y]) => !y || COL.has(y) && (!x || COL.has(x)));
-const TOP = known(MEASURES.map(([k, name]) => ['', k, undefined, name, NOTES.get(k)]));
+// The time horizon is charted over time here too: few of the models it is known for have a price (28 of 195 on a plan, 116 over time).
+const TOP = known(MEASURES.map(([k, name]) => [k === METR ? 'released' : '', k, k === METR ? 'over time' : undefined, name, NOTES.get(k)]));
 // Timeline: the same measures over release date, so what each new model moved can be seen, and ECI's own views.
 const over = ([y, name, about]) => ['released', y, 'over time', name, about];
 const TIMELINE = known([
@@ -4205,7 +4206,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ''; ask(el.dataset.id); },
   seekbench: el => {  // on the horizontal metric in use where the benchmark has enough of it, else over time
     const k = el.dataset.id, enough = x => x !== k && poolOf(x, k).filter(r => Number.isFinite(number(r, x)) && Number.isFinite(number(r, k))).length >= SPARSE;
-    Object.assign(S, { q: '', y: k, x: [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
+    Object.assign(S, { q: '', y: k, x: COL.get(k).expo ? 'released' : [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
     asked = null;
     $('q').value = '';
     $('q').blur();
@@ -4339,6 +4340,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(false); },  // the button on the page: Top, $20, $100, $200, and round again
   rmrange: el => { delete S.ranges[el.dataset.id]; },
   reset: () => { for (const k of ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
+  fresh: () => { S = clean(Object.fromEntries(PLACE.map(k => [k, S[k]]))); applyPlans(); },  // every setting back to its default, on the chart being looked at
   resetall: () => { S = clean(null); applyPlans(); },
   csv: () => (downloadCsv(), UX.toast('Downloaded aa-models.csv'), false),
   share: () => (Promise.resolve().then(() => navigator.clipboard.writeText(location.href)).then(() => drawViews('Link copied.'), () => drawViews('Copy it from the address bar.')), false),
@@ -4366,7 +4368,7 @@ const counted = n => `${n} model${n === 1 ? '' : 's'}`;
 const SAYS = {
   rmtile: el => `Removed ${label(el.dataset.id)} from the grid`, rmcol: el => `Removed the ${label(el.dataset.id)} column`,
   rmrange: el => `Removed the ${label(el.dataset.id)} range`, uncompare: () => 'Comparison cleared', unpin: () => 'Unpinned all',
-  reset: () => 'Filters reset', resetall: () => 'Everything reset', cols: () => 'Default columns restored',
+  reset: () => 'Filters reset', resetall: () => 'Everything reset', fresh: () => 'Settings reset', cols: () => 'Default columns restored',
   board: () => 'ECI leaderboard: every model Epoch scores',
   tier: el => S.tier === +el.dataset.id ? '' : tierSays(+el.dataset.id), nexttier: () => tierSays(nextTier()),
   hide: el => `Hid ${models.get(el.dataset.id)[0].family}`, hidelab: el => `Hid all of ${el.dataset.id}`,
@@ -4597,6 +4599,8 @@ function syncMore() {
   setText($('moresetbtn'), set ? `More · ${set} ▾` : 'More ▾');
   setAttr($('moresetbtn'), 'aria-pressed', set > 0);
 }
+// What says where you are on the page rather than how it is set: Reset keeps these, and shows only when something else is not at its default.
+const PLACE = ['x', 'y', 'tab', 'pins', 'view', 'expanded', 'split'], ASIDE = new Set([...PLACE, 'zoom', 'find', 'fam', 'bx', 'ebx', 'sort', 'dir', 'cols', 'tx', 'ty']);
 function syncMenu(chosen) {
   const key = read(['labels', 'trim', 'frontier', 'lines', 'efforts', 'open', 'retired', 'geo', 'topN', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
@@ -4651,6 +4655,7 @@ function render(step = false, fromLive = false) {
   setText($('comparetext'), chosen ? `Compare ${chosen}` : 'Compare');
   setAttr($('comparebtn'), 'aria-pressed', chosen > 0);
   syncMenu(chosen);
+  setHidden($('freshbtn'), !Object.keys(changes()).some(k => !ASIDE.has(k)));
   syncMore();
   if (liveSpeedOn && !fromLive) refreshLiveSpeeds();
   setText($('count'), list.length);
