@@ -83,7 +83,7 @@ python build.py --force  # always re-crawl AA
 | `data.js` | AA metrics, one row per model variant |
 | `priors.js` | mypriors: plan shares, and published benchmark results joined to AA rows by AA model page |
 | `epoch.js` | Epoch AI: every ECI score with its interval, the domain ECIs, the benchmark results ECI is fitted to, training compute |
-| `boards.js` | ARC-AGI-3 per AA row (score and run cost) and OSWorld 2 per Epoch model, from those two leaderboards |
+| `boards.js` | ARC-AGI-3 per AA row (score and run cost) and OSWorld 2 per Epoch model, from those two leaderboards; METR's time horizons per Epoch model |
 | `app.js` | the page's behaviour: state, filters, the grid, hover and clicks |
 | `chart.js` | one chart as a scene of pixel geometry: scales, ticks, dot sizes and name placement; no drawing |
 | `paint.js` | draws scenes on canvases a frame at a time: the colours of the light or dark page, hover rings, dimming, the effort curve, and the glide with its motion blur |
@@ -97,6 +97,13 @@ Extra benchmarks need at least 5 AA rows. Where one benchmark has several harnes
 **ARC-AGI-3 and OSWorld.** Both are read from the publishers' pages, so a redesign there stops the refresh (the build warns and keeps the last good `boards.js`).
 - ARC-AGI-3 is [ARC Prize's](https://arcprize.org/leaderboard) verified result for each model and effort on its standard harness, which it ranks by. Its provider-adapter runs, near the ceiling, are a sub-score, and replace the ARC-AGI-3 column in mypriors. A result is shown only where AA lists that model at that effort, so a model's best can be missing: ARC's top run of Gemini 4 Argon is at Low, which AA does not list.
 - OSWorld 2 is each model's best completion, and best partial credit, at 500 steps on the [official board](https://snorkel.ai/leaderboard/os-world-2-0/) that the [2.1 announcement](https://snorkel.ai/osworld-2-1-long-horizon-computer-use-evaluation/) points to. The board does not say which release (2.0 or 2.1) each run used, and it trails new models. It is listed on Epoch's models because AA has retired most of them; a model Epoch does not list is left out.
+
+**METR time horizon.** The length of task, by how long it takes a person, that a model finishes half the time, in hours ([METR](https://metr.org/time-horizons/), CC BY 4.0).
+- Measured figures come from METR's [November 2026 update](https://metr.org/blog/2026-11-20-q4-2026-capability-update/) (TH1.1 and TH2 together), or for models it leaves out, from the TH1.1 results file. The two suites are not the same scale: on TH1.1 alone a strong model scores longer.
+- METR trails new models, so one it has not measured gets the horizon its ECI predicts: a least-squares line of log2(horizon) on ECI over the models of the update, worked out again at every build. On 2026-12-27, over 15 models, it doubled every 4.9 ECI points with R² 0.985; the same line fitted without the newest four put them within 15%. Predictions are marked ≈, hollow on charts, and named in the CSV; the hover has the 90% range. Past the strongest measured model it is an extrapolation.
+- `METR time horizon (measured only)` leaves the predictions out. `(80% success, TH1.1)` is on the older, easier suite, the only one METR gives it for, so for a strong model it can be longer than the 50% horizon.
+- Growth is exponential, so these charts are on LOG by default, with a scale setting of their own (`thscale`). Over time and against ECI they draw the fitted line, which shows only where it is straight: a linear X and a LOG Y.
+- If METR's page changes shape the last good figures stay and the other boards still update. A new update from METR needs its address in `METR_UPDATE_URL`.
 
 Add or override models in `custom-models.json`, then run `build.py`. An entry needs a `name`; any other field uses AA's model shape (see the paths in `COLUMNS` in `build.py`), and overrides AA's value for the same `slug`.
 

@@ -1763,7 +1763,7 @@ const Paint = (() => {
       run.ghostTwin = {
         x1: ot ? spVal(o.x1, ot.sx1, oldT, W_POS) : o.x1, y1: ot ? spVal(o.y1, ot.sy1, oldT, W_POS) : o.y1,
         x2: ot ? spVal(o.x2, ot.sx2, oldT, W_POS) : o.x2, y2: ot ? spVal(o.y2, ot.sy2, oldT, W_POS) : o.y2,
-        text: o.text, age0: 0,
+        text: o.text, dx: o.dx, dy: o.dy, age0: 0,
       };
       changed = true;
     }
@@ -2222,14 +2222,14 @@ const Paint = (() => {
         const y2b = moving && rt?.sy2 ? spVal(t.y2, rt.sy2, t1s, W_POS) : t.y2;
         const a0 = 0.3 * (moving && rt?.born ? enterLineAt(t0s) : 1), a1 = 0.3 * (moving && rt?.born ? enterLineAt(t1s) : 1);
         lc = pushLine(st, st.lineArr, lc, x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b, textL, a0, a1, 0.5, twinDash, 3, 0, 0);
-        if (t.text) sc = pushWordSpr(sc, tickFont, t.text, false, x1a + 10, y1a - 2, x1b + 10, y1b - 2, 'left', dimL, a0 / 0.3, a1 / 0.3);
+        if (t.text) sc = pushWordSpr(sc, tickFont, t.text, false, x1a + (t.dx ?? 10), y1a + (t.dy ?? -2), x1b + (t.dx ?? 10), y1b + (t.dy ?? -2), 'left', dimL, a0 / 0.3, a1 / 0.3);
       }
       if (moving && run.ghostTwin) {
         const g = run.ghostTwin, dt0 = g.age0 + t0s, dt1 = g.age0 + t1s;
         const a0 = leaveAt(dt0), a1 = leaveAt(dt1);
         if (a0 > 0.002 || a1 > 0.002) {
           lc = pushLine(st, st.lineArr, lc, g.x1, g.y1, g.x2, g.y2, g.x1, g.y1, g.x2, g.y2, textL, 0.3 * a0, 0.3 * a1, 0.5, twinDash, 3, 0, 0);
-          if (g.text) sc = pushWordSpr(sc, tickFont, g.text, false, g.x1 + 10, g.y1 - 2, g.x1 + 10, g.y1 - 2, 'left', dimL, a0, a1);
+          if (g.text) sc = pushWordSpr(sc, tickFont, g.text, false, g.x1 + (g.dx ?? 10), g.y1 + (g.dy ?? -2), g.x1 + (g.dx ?? 10), g.y1 + (g.dy ?? -2), 'left', dimL, a0, a1);
         }
       }
 
@@ -2661,7 +2661,7 @@ const Paint = (() => {
       ctx.globalAlpha = 0.3; ctx.strokeStyle = pal.text; ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
       poly([[twin.x1, twin.y1], [twin.x2, twin.y2]]);
       ctx.setLineDash([]); ctx.globalAlpha = 1;
-      if (twin.text) { ctx.fillStyle = pal.dim; ctx.textAlign = 'left'; ctx.fillText(twin.text, twin.x1 + 10, twin.y1 - 2); }
+      if (twin.text) { ctx.fillStyle = pal.dim; ctx.textAlign = 'left'; ctx.fillText(twin.text, twin.x1 + (twin.dx ?? 10), twin.y1 + (twin.dy ?? -2)); }
     }
     if (front) {
       const fScale = focus ? 0.6 : 1;

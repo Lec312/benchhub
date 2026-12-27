@@ -76,12 +76,16 @@ if (extra.cells) unpack(extra.cells, rows);
 for (const r of rows) Object.assign(r, extra.rows?.[r.slug], boards.rows[r.slug]);
 const bySlug = new Map(rows.map(r => [r.slug, r]));
 
+// METR's time horizon: how long a task (by the time it takes a person) a model finishes half the time. `metr` on a row says where its
+// figure comes from: the suite METR measured it on, or `ECI`, a prediction from its ECI for a model METR has not measured.
+const METR = 'p:board-metr-th';
+const predicted = (r, k) => k === METR && r.metr?.s === 'ECI';
 // One row per model Epoch scores, strongest first. Where it is also an AA model, it is that model (hiding
 // or pinning it holds on every chart) with AA's figures for its best variant beside Epoch's.
 const ecis = epoch.models.map(m => {
   const theirs = { released: m.date, eci: m.eci, eci_ci: m.lo === undefined ? undefined : `${m.lo.toFixed(1)}–${m.hi.toFixed(1)}`,
     eci_sw: m.sw, eci_math: m.math, eci_cyber: m.cyber, flops: m.flops, access: m.access, country: m.country, ...m.s,
-    ...boards.epoch[m.id] };
+    ...boards.epoch[m.id], metr: boards.metr?.models[m.id] };
   for (const k in theirs) if (theirs[k] === undefined || theirs[k] === '') delete theirs[k];
   const aa = bySlug.get(m.aa), size = m.params === undefined ? {} : { params: m.params / 1e9 };
   if (!aa) return { slug: 'epoch:' + m.id, model: 'epoch:' + m.id, family: m.n, name: m.n, creator: m.org,
@@ -89,7 +93,7 @@ const ecis = epoch.models.map(m => {
   const row = { ...size, ...aa, ...theirs, name: aa.family, costed: aa.name, page: m.slug };
   for (const k of ['tier', 'effort', 'reasoning']) delete row[k];  // Epoch scores a model once, at its best
   // AA's own table can show the scores too
-  for (const k of ['eci', 'eci_ci', 'eci_sw', 'eci_math', 'eci_cyber', 'flops']) if (k in theirs) aa[k] = theirs[k];
+  for (const k of ['eci', 'eci_ci', 'eci_sw', 'eci_math', 'eci_cyber', 'flops', METR, METR + '-measured', METR + '-p80', 'metr']) if (k in theirs) aa[k] = theirs[k];
   return row;
 });
 for (const r of ecis) if (!bySlug.has(r.slug)) bySlug.set(r.slug, r);
@@ -125,7 +129,7 @@ const CATEGORIES = ['Indexes', 'Coding', 'Agents', 'Math', 'Science', 'Reasoning
 const TOPICS = [  // [category, its benchmarks as patterns on the lowercase name]; the first category to match files a benchmark
   ['Security', /cyber index|cwe-bench|cybergym|deepsec|cyberbench|honeybench|cybench|\bctf|nl2bash|cti-realm|exploit|scone-bench|xbow|sec-bench|cve-bench|cyscenario|aisi/],
   ['Coding', /frontiercode|frontierswe|swe[- ]?(bench|atlas)|terminal-?bench|cursorbench|code migration|bug hunt|nl2repo|programbench|mirrorcode|\bgso\b|aider|livecodebench|\bioi\b|ale-bench|scicode|kernelbench|weirdml|frontiercs|arena webdev|vibe code|duellab|threejseval|code2video|vulcanbench|kingbench|sudo l7|weightbench|\bitbench|sre bench|arena text · coding|arena text · industry: software/],
-  ['Agents', /^osworld|^tau|automationbench|enterpriseops|enterprisebench|company agent bench|the agent company|handbook\.md|vending-bench|frontiermemory|metr time horizons|deepresearchbench|posttrainbench|frontierrsi|rsi-infra|openworldengineer|bigym|cad arena|cadeval|agent arena/],
+  ['Agents', /^osworld|^tau|automationbench|enterpriseops|enterprisebench|company agent bench|the agent company|handbook\.md|vending-bench|frontiermemory|metr time horizon|deepresearchbench|posttrainbench|frontierrsi|rsi-infra|openworldengineer|bigym|cad arena|cadeval|agent arena/],
   ['Math', /\baime\b|math-500|math level 5|gsm8k|matharena|frontiermath|riemann|proofbench|arxivmath|brokenarxiv|arxivlean/],
   ['Science', /critpt|frontier ?physics|gpqa|biomysterybench|^vials|mysterymechanism|surface evolver/],
   ['Long context', /^m?lcr$|fiction\.livebench|cl-bench/],
@@ -253,6 +257,9 @@ const tabs = [...new Set(scores.map(c => c.tab))].sort((a, b) => rank(a) - rank(
 const NOTES = new Map(Object.entries({
   ii: 'Nine evaluations in one score, most of its weight on private test sets.',
   eci: 'Epoch AI\'s Capabilities Index: one score fitted to many benchmarks, so models that took different ones can be compared.',
+  [METR]: 'Human time of the tasks a model finishes half the time. Hollow (≈): predicted from ECI; solid: measured by METR. Past about 16 hours METR\'s own error bars are very wide.',
+  [METR + '-measured']: 'Only the models METR has measured, on its current suite (TH1.1 + TH2) or, for older ones, on TH1.1. Past about 16 hours the error bars are very wide.',
+  [METR + '-p80']: 'The length of task a model finishes 80% of the time, measured by METR on the TH1.1 suite, which the newest models nearly saturate.',
   hle_d: 'The cleaned 1,000-question Humanity\'s Last Exam, run by AA. Epoch audit: the original HLE is flawed; Diamond is not yet audited.',
   'p:frontiermath-tier-4-v2': 'The hardest tier, run by Epoch AI. The leaders are at its ceiling: see FrontierMath Erdős.',
   critpt_hard: 'Research physics: the private 40-problem hard subset, run by AA. Epoch audit: v1 is flawed; v2 is not yet audited.',
@@ -274,7 +281,7 @@ const NOTES = new Map(Object.entries({
 }));
 // Top Benchmarks: the measures of coding, best known first, and the two indexes that frame them. Each is a key and a name.
 const MEASURES = [
-  ['ii', 'AA Intelligence Index v5'], ['eci', 'ECI'],
+  ['ii', 'AA Intelligence Index v5'], ['eci', 'ECI'], [METR, 'METR time horizon'],
   ['fc20', 'FrontierCode 2.0'], ['tb41', 'Terminal-Bench 4.1'], ['p:bh-scale-swe-bench-pro-v2-full', 'SWE-Bench Pro V2'],
   ['p:swe-atlas-v1-1', 'SWE Atlas v1.1'], ['p:frontierswe-v2', 'FrontierSWE v2'], ['p:cursorbench', 'CursorBench v4.1'],
   ['p:ramp-swebench-v2-bash', 'Ramp SWE-Bench v2'], ['p:bughunt', 'Bug Hunt Bench'], ['p:arena-webdev', 'Arena WebDev'],
@@ -301,8 +308,9 @@ const TOP = known(MEASURES.map(([k, name]) => ['', k, undefined, name, NOTES.get
 // Timeline: the same measures over release date, so what each new model moved can be seen, and ECI's own views.
 const over = ([y, name, about]) => ['released', y, 'over time', name, about];
 const TIMELINE = known([
-  ...MEASURES.slice(0, 2).map(([k, name]) => over([k, name, NOTES.get(k)])), ...['eci_sw', 'eci_math', 'eci_cyber'].map(y => over([y])),
-  ...MEASURES.slice(2).map(([k, name]) => over([k, name, NOTES.get(k)])),
+  ...MEASURES.slice(0, 3).map(([k, name]) => over([k, name, NOTES.get(k)])), ['eci', METR, 'vs ECI', undefined, NOTES.get(METR)],
+  over([METR + '-p80', undefined, NOTES.get(METR + '-p80')]), ...['eci_sw', 'eci_math', 'eci_cyber'].map(y => over([y])),
+  ...MEASURES.slice(3).map(([k, name]) => over([k, name, NOTES.get(k)])),
   ['', '', 'ECI'], ['flops', 'eci', 'vs training compute'], ['eci', 'eci_sw', 'vs ECI'], ['eci', 'eci_math', 'vs ECI'], ['eci', 'eci_cyber', 'vs ECI'],
 ]);
 const listed = [...[...COL.values()].filter(c => BASIC.includes(c.g)),  // the order the metric picker uses: active benchmarks before legacy
@@ -324,7 +332,7 @@ const DEFAULT = {
   apiOnly: false,  // only the models priced at API rates (no plan of their lab near the price chosen); `priced` is the opposite, Sub only; neither is both
   labs: [], labsOnly: false, hidden: [],  // `labs` are the hidden ones, or with labsOnly the only ones shown
   ranges: {}, plans: {}, pins: [], tier: 200,  // `tier`: the monthly price a plan is picked near on every lab (20, 100 or 200: $200 is the default), or 0 (Top) for each lab's dearest up to $200
-  x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe
+  x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', thscale: 'log', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe; `thscale` is the time horizon's own, on either axis
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
   priceBars: 'x',  // standing bars: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
@@ -359,7 +367,7 @@ function clean(saved) {  // links and storage are untrusted: keep only values sh
     if (saved && Object.hasOwn(saved, k) && (k === 'zoom' || kind(saved[k]) === kind(DEFAULT[k]))) s[k] = saved[k];
   // links and saved views from before the toe scale had a log switch each way (`xlog`, `ylog`), on or off
   for (const a of ['x', 'y']) if (saved?.[a + 'scale'] === undefined && saved?.[a + 'log'] === true) s[a + 'scale'] = 'log';
-  for (const a of ['x', 'y']) if (!SCALES.includes(s[a + 'scale'])) s[a + 'scale'] = 'lin';
+  for (const k of ['xscale', 'yscale', 'thscale']) if (!SCALES.includes(s[k])) s[k] = DEFAULT[k];
   // links and saved views from before labs could be hidden listed the ones to show, as `creators`
   if (Array.isArray(saved?.creators) && saved.creators.length && !saved.labs) Object.assign(s, { labs: saved.creators, labsOnly: true });
   const known = [...new Set(s.labs)].filter(lab => labModels.has(lab));
@@ -1084,6 +1092,7 @@ const FMT = {
   '%': v => (v * 100).toFixed(1) + '%',
   $: v => (v < 0 ? '-$' : '$') + (!v ? 0 : Math.abs(v) < 0.995 ? Math.abs(v).toPrecision(2) : Math.abs(v) < 100 ? Math.abs(v).toFixed(2) : int(Math.abs(v))),
   s: v => (v < 10 ? v.toFixed(1) : int(v)) + 's',
+  h: v => Math.abs(v) < 1 ? (Math.abs(v) < 1 / 6 ? (v * 60).toFixed(1) : int(v * 60)) + 'm' : (Math.abs(v) < 10 ? v.toFixed(1) : int(v)) + 'h',
   k: v => v >= 1e6 ? +(v / 1e6).toFixed(1) + 'M' : Math.round(v / 1e3) + 'K',
   b: v => v >= 1e3 ? +(v / 1e3).toFixed(1) + 'T' : +v.toFixed(1) + 'B',
   F: v => v.toExponential(1).replace('e+', 'e'),
@@ -1097,7 +1106,7 @@ function show(r, k) {  // ≈ marks a plan share, local estimate, or backfilled 
   const c = COL.get(k), text = r[k] === 0 && c.free ? 'free' : FMT[c.f](r[k]);
   const localEst = c.g === 'Local' && !(k === 'local_tps' && r.localMeasured);
   const approx = c.f !== 't' && ((r.planNote && isPlan(k)) || localEst || (r.localUsed && isCostCol(k))
-    || (k === 'speed' && r.speedNote) || (k === 'ttft' && r.ttftNote) || (k === 'time' && r.timeNote));
+    || predicted(r, k) || (k === 'speed' && r.speedNote) || (k === 'ttft' && r.ttftNote) || (k === 'time' && r.timeNote));
   return approx ? '≈' + text : text;
 }
 function speedCaveat(r, k) {
@@ -1120,7 +1129,12 @@ function speedCaveat(r, k) {
   }
   return parts.join(' · ');
 }
-const caveat = (r, k) => r[k] === undefined ? '' : speedCaveat(r, k) || (isPlan(k) ? r.planNote : r['?']?.includes(k) ? 'The publisher did not state the reasoning effort' : '');
+function metrNote(r) {
+  const { s, lo, hi, past } = r.metr ?? {}, range = `${FMT.h(lo)} to ${hi > 1000 ? 'no clear upper limit' : FMT.h(hi)}`;
+  return !s ? '' : s === 'ECI' ? `Time horizon predicted from ECI, not measured: 90% range ${range}${past ? '; beyond any model METR has measured' : ''}`
+    : `Time horizon measured by METR on ${s}: 95% range ${range}`;
+}
+const caveat = (r, k) => r[k] === undefined ? '' : k === METR || k === METR + '-measured' ? metrNote(r) : speedCaveat(r, k) || (isPlan(k) ? r.planNote : r['?']?.includes(k) ? 'The publisher did not state the reasoning effort' : '');
 
 // A colour nudged until it stands out from the light or the dark background (text 4.5, marks 3).
 function nudge(hex, toward, background, least = 4.5) {
@@ -1201,6 +1215,7 @@ function bound(text, f) {
   const x = parseFloat(t.replace(/[$,]/g, '')), unit = t.at(-1);
   if (Number.isNaN(x)) return null;
   if (f === '%') return x / 100;
+  if (f === 'h') return unit === 'm' ? x / 60 : unit === 'd' ? x * 24 : x;
   if (f === 'k') return x * (unit === 'm' ? 1e6 : unit === 'k' ? 1e3 : 1);
   if (f === 'b') return x * (unit === 't' ? 1e3 : 1);
   return x;
@@ -1319,7 +1334,9 @@ const sorted = list => list.sort((a, b) => {
 // ---- charts ----
 const drawn = new WeakMap();  // chart element -> its last drawing, for hover, clicks and zoom; goes with the element
 // one setting each way (lin, log or toe), for every chart; dates stay linear
-const modeOf = (axis, k) => COL.get(k).f === 'd' && S[axis + 'scale'] !== 'log' ? 'lin' : S[axis + 'scale'];  // a date takes lin or log (the time before the newest), not toe
+// (but for the time horizon: it grows exponentially, so it has a setting of its own, LOG unless changed, where its trend is a straight line)
+const scaleKey = (axis, k) => COL.get(k).expo ? 'thscale' : axis + 'scale';
+const modeOf = (axis, k) => COL.get(k).f === 'd' && S[axis + 'scale'] !== 'log' ? 'lin' : S[scaleKey(axis, k)];  // a date takes lin or log (the time before the newest), not toe
 // a metric's value in a row as a number: dates become times, each date text parsed once
 const times = new Map();
 const timeOf = text => times.get(text) ?? times.set(text, Date.parse(text)).get(text);
@@ -1332,7 +1349,7 @@ const number = (r, k) => reader(k)(r);
 const read = keys => JSON.stringify(keys.map(k => S[k]));
 const FILTERS = ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
-const SHOWN = ['xscale', 'yscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
+const SHOWN = ['xscale', 'yscale', 'thscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
 const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
 
 // Sizes are kept as the page last reported them. Asking the page for one after anything has been written makes the
@@ -1354,11 +1371,20 @@ const NOT_IN_SMALL = new Set(['view', 'x', 'y', 'zoom', 'labels', 'bars', 'vert'
 const SMALL = Object.keys(DEFAULT).filter(k => !NOT_IN_SMALL.has(k));
 const smallKey = size => JSON.stringify([dataVersion, size, $('app').dataset.sheet, SMALL.map(k => S[k])]);
 
+// What a time-horizon chart adds: a predicted model is hollow and a measured one solid; and over time or against ECI, the fitted line,
+// with every measured model it rests on, older versions too. The hover's icon takes its `mark` as well.
+function horizonOf(x, y, base) {
+  if (!COL.get(x).expo && !COL.get(y).expo) return null;
+  const k = COL.get(y).expo ? y : x, line = comparing() ? null : boards.metr?.lines[y]?.[x], at = ([a, b]) => [COL.get(x).f === 'd' ? timeOf(a) : a, b];
+  return { mark: r => ({ ...markOf(r), hollow: predicted(r, k) }),
+    ...(line && { keep: r => base.has(r) || r.metr && r.metr.s !== 'ECI', trend: { from: at(line.from), to: at(line.to), text: line.text } }) };
+}
+
 // the drawing of one chart: its scene, and what hovering and clicking need to know about it
 function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
   const { every: latestEvery, allEvery, base } = stage.get(poolOf(x, y)), [w, h] = size, strip = !big && $('app').dataset.sheet === 'strip';
   const timeline = COL.get(x).f === 'd' && !comparing();
-  const every = timeline ? allEvery : latestEvery;
+  const horizon = horizonOf(x, y, base), every = timeline || horizon?.trend ? allEvery : latestEvery;
   const [atX, atY] = [reader(x), reader(y)];
   let points = [];
   for (const r of every) { const px = atX(r), py = atY(r); if (Number.isFinite(px) && Number.isFinite(py)) points.push({ r, x: px, y: py }); }
@@ -1390,7 +1416,7 @@ function chartOf(x, y, big, { size, zoom = big ? S.zoom : null, key }) {
     mode: { x: modeOf('x', x), y: modeOf('y', y) }, zoom,
     show: timeline ? { ...S, lines: false } : S, pins: new Set(S.pins), mark: markOf, compare: comparing(),
     api: isPlan(x) || isPlan(y) ? atApiRate : null,  // on a chart of plan prices, the dots that are the API's are ringed
-    localTwins,
+    localTwins, ...horizon,
   });
   return { ...drawing, x, y, every, compared: comparing(), key };
 }
@@ -1498,7 +1524,7 @@ function drawLarge(x = S.x, y = S.y) {
   if (bars) drawBars(x, y); else bigChart(x, y, peeking);
   const drawing = drawn.get(host);
   for (const a of ['x', 'y']) {  // the switch shows the setting; struck through where this chart cannot follow it
-    const on = S[a + 'scale'], box = $('scale' + a), date = COL.get(axis[a]).f === 'd';
+    const on = S[scaleKey(a, axis[a])], box = $('scale' + a), date = COL.get(axis[a]).f === 'd';
     const stuck = on !== 'lin' && (bars ? a === 'x' || on === 'toe' || !drawing.log : !!drawing.area && drawing['s' + a].mode !== on);
     for (const el of box.children) {
       setAttr(el, 'aria-pressed', el.dataset.id === on);
@@ -1513,8 +1539,9 @@ function drawLarge(x = S.x, y = S.y) {
     }
     if (a === 'x' && drawing.area) for (const [k, v] of Object.entries({ l: drawing.area.l, t: drawing.area.t, w: drawing.area.w, h: drawing.area.h })) setVar(stageBox, '--p' + k, v + 'px');
     setOn(box, 'stuck', stuck);
-    setTitle(box, !stuck ? `${a === 'x' ? 'Horizontal' : 'Vertical'} scale, on every chart`
+    setTitle(box, !stuck ? `${a === 'x' ? 'Horizontal' : 'Vertical'} scale, on every ${COL.get(axis[a]).expo ? 'time horizon ' : ''}chart`
       : bars && a === 'x' ? 'Bars show this metric as a figure, so it has no scale'
+      : bars && COL.get(axis[a]).expo ? 'A bar\'s length is the figure, so time horizons in bars stay linear'
       : bars && on === 'toe' ? 'A bar starts at zero and its length is the figure, so bars stay linear (or log)'
       : date ? 'A date axis takes LOG (the time before the newest) but has no toe: it stays linear'
       : on === 'toe' ? 'This chart cannot take a toe: it stays linear'
@@ -1775,7 +1802,7 @@ function makeBarScene(list, front, x, y, { w, availH, h = 0, scroll = 0, sameMod
     }
     if (pn.main) {
       const top = Math.max(...all), bottom = Math.min(...all), floor = Math.min(0, bottom);
-      const log = modeOf('y', y) === 'log' && all.every(v => v >= 0) && all.some(v => v > 0);
+      const log = !c.expo && modeOf('y', y) === 'log' && all.every(v => v >= 0) && all.some(v => v > 0);
       if (log) {
         const least = Math.min(...all.filter(v => v > 0)) / 2;
         return { frac: v => (Math.log10(Math.max(v, least)) - Math.log10(least)) / (Math.log10(top) - Math.log10(least) || 1), clip: () => false, max: top, log };
@@ -3105,13 +3132,14 @@ const RELATED = Object.fromEntries(Object.entries({
   blend_721: 'price_in price_out price_cache', blend_031: 'price_in price_out',
   sub_cost: 'cost local_cost sub_x sub_fee sub_tasks', sub_x: 'sub_cost cost sub_fee', sub_tasks: 'sub_fee sub_cost cost sub_x',
   sub_fee: 'sub_tasks sub_x sub_cost', sub_run: 'run_cost sub_x sub_fee',
-  eci: 'eci_ci eci_sw eci_math eci_cyber flops ii sub_cost', eci_sw: 'eci eci_math eci_cyber',
+  eci: 'eci_ci p:board-metr-th eci_sw eci_math eci_cyber flops ii sub_cost', eci_sw: 'eci eci_math eci_cyber',
   eci_math: 'eci eci_sw eci_cyber', eci_cyber: 'eci eci_sw eci_math', flops: 'eci params released',
   ctx: 'price_in lcr mlcr', lcr: 'ctx mlcr', mlcr: 'ctx lcr', params: 'openness ctx released', openness: 'params released', released: 'ctx params',
   omni: 'omni_acc omni_hall', omni_acc: 'omni omni_hall', omni_hall: 'omni omni_acc',
 }).map(([k, list]) => [k, list.split(' ')]));
 function related(k) {
   if (COL.get(k).edi !== undefined) return ['eci'];  // one of ECI's inputs
+  if (k.startsWith(METR)) return [METR, 'eci', 'eci_ci'];  // not the 80% one: it is on an easier suite, so it can be the longer of the two
   if (!k.startsWith('p:')) return RELATED[k] ?? [];
   const score = k.replace(/\.(\$s?|t)$/, '');
   return [score, score + '.$', score + '.$s', score + '.t'];
@@ -3158,7 +3186,8 @@ function tooltip(event) {
   const locBlock = (hit.localTwin || (L.on && r.localFit && !planned)) && r.localNote
     ? `<div class="plan"><span>Local</span><span>${esc(L.name)}</span></div><small class="sold">${esc(r.localNote.replace(/^Local · /, ''))}</small>` : '';
   const lines = rows.map((k, i) => `<div${i < 2 ? ' class="main"' : ''}><span>${esc(label(k))}</span><span>${esc(show(r, k))}</span></div>`);
-  tip.innerHTML = `<b>${markIcon(r)}${esc(r.name)}${hit.localTwin ? ' · Local' : ''}</b><small>${esc(r.creator)}${r.old ? ' · retired' : ''}</small>`
+  const horizon = horizonOf(drawing.x, drawing.y);
+  tip.innerHTML = `<b>${horizon ? Chart.glyph(horizon.mark(r)) : markIcon(r)}${esc(r.name)}${hit.localTwin ? ' · Local' : ''}</b><small>${esc(r.creator)}${r.old ? ' · retired' : ''}</small>`
     + (planned ? planBlock(r) : '')
     + locBlock
     + [...lines.slice(0, 2), versus, locVsApi, ...lines.slice(2)].join('')
@@ -3862,9 +3891,9 @@ function downloadCsv() {
     return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   const value = (r, k) => typeof r[k] === 'number' ? +(r[k] * (COL.get(k).f === '%' ? 100 : 1)).toPrecision(6) : r[k];
-  const noted = keys.some(isPlan);
-  const lines = [['Model', 'Creator', ...keys.map(k => label(k) + (COL.get(k).f === '%' ? ' (%)' : '')), ...(noted ? ['Plan share note'] : [])],
-    ...sorted(visible()).map(r => [r.name, r.creator, ...keys.map(k => value(r, k)), ...(noted ? [r.planNote] : [])])];
+  const noted = keys.some(isPlan), horizons = keys.includes(METR);  // a prediction must not pass for a measurement
+  const lines = [['Model', 'Creator', ...keys.map(k => label(k) + (COL.get(k).f === '%' ? ' (%)' : '')), ...(noted ? ['Plan share note'] : []), ...(horizons ? ['METR time horizon from'] : [])],
+    ...sorted(visible()).map(r => [r.name, r.creator, ...keys.map(k => value(r, k)), ...(noted ? [r.planNote] : []), ...(horizons ? [r[METR] === undefined ? '' : predicted(r, METR) ? 'predicted from ECI' : `measured on ${r.metr.s}`] : [])])];
   const link = Object.assign(document.createElement('a'), { download: 'aa-models.csv',
     href: URL.createObjectURL(new Blob([lines.map(line => line.map(quote).join(',')).join('\r\n')], { type: 'text/csv' })) });
   link.click();
@@ -4196,7 +4225,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   motion: () => (setMotion(!UX.smooth(), true), false),
   step: el => stepBy(+el.dataset.id),
   scale: el => {
-    const key = el.dataset.axis + 'scale', on = el.dataset.id;
+    const key = scaleKey(el.dataset.axis, S[el.dataset.axis]), on = el.dataset.id;
     if (S[key] === on) return false;
     S[key] = on;
     S.zoom = null;
@@ -4231,7 +4260,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   },
   board: () => {
     Object.assign(S, { view: 'table', expanded: false, sort: 'eci', dir: -1,
-      cols: ['eci', 'eci_ci', 'creator', 'eci_sw', 'eci_math', 'eci_cyber', 'released', 'access', 'ii', 'sub_cost', 'flops'] });
+      cols: ['eci', 'eci_ci', ...(COL.has(METR) ? [METR] : []), 'creator', 'eci_sw', 'eci_math', 'eci_cyber', 'released', 'access', 'ii', 'sub_cost', 'flops'] });
   },
   chart: el => (feature(el), false),
   creator: el => {  // a click shows only that lab, more clicks add or remove; a hidden lab comes back
@@ -4742,7 +4771,7 @@ function buildFrameScene(snap, w, h, margin) {
     const pool = poolOf(x, y);
     const { every: latestEvery, allEvery, base } = stage.get(pool);
     const timeline = cx.f === 'd' && !comparing();
-    const every = timeline ? allEvery : latestEvery;
+    const horizon = horizonOf(x, y, base), every = timeline || horizon?.trend ? allEvery : latestEvery;
     const [atX, atY] = [reader(x), reader(y)];
 
     if (S.bars) {
@@ -4768,7 +4797,7 @@ function buildFrameScene(snap, w, h, margin) {
       margin: margin || { l: 54, r: 16, t: 16, b: 28 },
       mode: { x: modeOf('x', x), y: modeOf('y', y) }, zoom: S.zoom,
       show: timeline ? { ...S, lines: false } : S, pins: new Set(S.pins), mark: markOf, compare: comparing(),
-      api: isPlan(x) || isPlan(y) ? atApiRate : null,
+      api: isPlan(x) || isPlan(y) ? atApiRate : null, ...horizon,
     });
     const labsShown = [...new Set(points.map(p => p.r.creator))].filter(Boolean).slice(0, 10).map(lab => ({ lab, c: colorOf(lab) }));
     return {

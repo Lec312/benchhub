@@ -10,6 +10,7 @@ const Chart = (() => {
   const TICK = {
     '%': v => short(v * 100) + '%', $: v => '$' + short(v), s: v => short(v) + 's', x: v => short(v) + 'x',
     b: v => v >= 1e3 ? short(v / 1e3) + 'T' : short(v) + 'B',
+    h: v => v && Math.abs(v) < 1 ? short(v * 60) + 'm' : short(v) + 'h',
     F: v => v ? v.toExponential().replace('e+', 'e') : '0',  // every digit a tick needs: 2.5e26 is not 3e26
     d: monthYear,
   };
@@ -22,7 +23,7 @@ const Chart = (() => {
     if (c.f === 'n') return s + short(a) + ' pts';
     return s + (TICK[c.f] || short)(+a.toPrecision(a < 100 ? 2 : 3));
   };
-  const times = (from, to, c) => c.f !== '$' && c.f !== 's' || !(from > 0 && to > 0) || Math.abs(Math.log(to / from)) < 0.05 ? '' : ` (×${+(to / from).toPrecision(2)})`;
+  const times = (from, to, c) => c.f !== '$' && c.f !== 's' && c.f !== 'h' || !(from > 0 && to > 0) || Math.abs(Math.log(to / from)) < 0.05 ? '' : ` (×${+(to / from).toPrecision(2)})`;
   const deltaParts = (a, b, x, y) => [`${signed(b.x - a.x, x)}${times(a.x, b.x, x)}`, `${signed(b.y - a.y, y)}${times(a.y, b.y, y)}`];
   const deltaText = (a, b, x, y) => deltaParts(a, b, x, y).join(' · ');
   // day first, so "27 Oct" is not read as October 2027; only a span of a few weeks needs it, so its formatter waits until then
@@ -50,6 +51,14 @@ const Chart = (() => {
     if (out.length > 1) return out;
     const days = linearTicks(lo / 864e5, hi / 864e5, n).filter(Number.isInteger).map(day => day * 864e5);
     return Object.assign(days, { text: dayText });
+  }
+
+  // Spans of time in hours on a log axis: 1m, 10m, 1h, 10h first, then what fits between them, as whole minutes and hours.
+  const SPANS = [[1 / 60, 1 / 6, 1, 10, 100, 1000], [0.5, 3, 30, 300, 0.05], [2, 5, 20, 50, 200, 500, 1 / 30, 1 / 12, 1 / 3], [0.001, 0.005]];
+  function spanTicks(s, n) {
+    const out = [];
+    for (const v of SPANS.flat()) { const p = s.at(v); if (v >= s.inv(0) && v <= s.inv(1) && out.every(o => Math.abs(s.at(o) - p) >= 0.75 / n)) out.push(v); }
+    return out.sort((a, b) => a - b);
   }
 
   function logTicks(lo, hi, n) {
@@ -317,8 +326,9 @@ const Chart = (() => {
   // `keep` says which other dots show. `mark(row)` is {pair, inkPair, shape, hollow, dash}: a colour for the light
   // page and one for the dark. With `compare`
   // the chart compares families instead: every dot shows, each family's efforts are joined and named,
-  // and there is no frontier.
-  function draw({ points: every, keep, w, h, margin: m, x, y, mode, zoom, big, show, pins, mark, compare, api, localTwins }) {
+  // and there is no frontier. `trend` is a fitted line, {from: [x, y], to: [x, y], text}, exponential in y: it shows only where that
+  // is a straight line, on a linear x and a logarithmic y.
+  function draw({ points: every, keep, w, h, margin: m, x, y, mode, zoom, big, show, pins, mark, compare, api, localTwins, trend }) {
     // Over time the frontier is each new record, so there the earlier date is the better one. Two scores on
     // one scale (a domain ECI against ECI) have no trade-off between them: they get a line of equality instead.
     const twin = !!x.scale && x.scale === y.scale, way = c => c.low || c.f === 'd' ? -1 : 1;
@@ -409,7 +419,8 @@ const Chart = (() => {
     const ax = p => placed.get(p)?.[0] ?? X(p.x), ay = p => placed.get(p)?.[1] ?? Y(p.y);
     const trail = list => list.map(p => [ax(p), ay(p)]);
     let clearFrom = -Infinity;
-    const across = sx.ticks(Math.max(2, Math.floor(iw / (big ? 110 : 80)))), up = sy.ticks(Math.max(2, Math.floor(ih / (big ? 70 : 50))));
+    const ticksOf = (s, c, n) => { const spans = c.f === 'h' && s.mode === 'log' ? spanTicks(s, n) : []; return spans.length > 1 ? spans : s.ticks(n); };
+    const across = ticksOf(sx, x, Math.max(2, Math.floor(iw / (big ? 110 : 80)))), up = ticksOf(sy, y, Math.max(2, Math.floor(ih / (big ? 70 : 50))));
     for (const v of across) {
       const px = X(v), text = across.text?.(v) ?? tickText(v, x), width = text.length * 5.8, at = px > w - 20 ? px - width : px - width / 2;
       if (!inside(px, m.t)) continue;
@@ -428,6 +439,11 @@ const Chart = (() => {
     if (twin) {
       const from = Math.max(sx.inv(0), sy.inv(0)), to = Math.min(sx.inv(1), sy.inv(1));
       if (to > from) scene.twin = { x1: X(from), y1: Y(from), x2: X(to), y2: Y(to), text: big ? `same as ${x.l}` : '' };  // the text at the sparse end
+    }
+    if (trend && sx.mode === 'lin' && sy.mode === 'log') {  // cut to the frame in the data's own terms: a log axis holds values far below its data at its foot
+      const [[x1, y1], [x2, y2]] = [trend.from, trend.to], [l1, l2] = [Math.log(y1), Math.log(y2)], xOf = v => x1 + (Math.log(v) - l1) * (x2 - x1) / (l2 - l1);
+      const from = Math.max(x1, sx.inv(0), xOf(sy.inv(0))), to = Math.min(x2, sx.inv(1), xOf(sy.inv(1))), yOf = v => Math.exp(l1 + (v - x1) * (l2 - l1) / (x2 - x1));
+      if (to > from) scene.twin = { x1: X(from), y1: Y(yOf(from)), x2: X(to), y2: Y(yOf(to)), text: '' };
     }
     const families = () => Map.groupBy(points, p => p.r.model).values();
     if (compare || show.lines) {
@@ -508,6 +524,16 @@ const Chart = (() => {
         if (d.edge) {  // no name sits on an arrow
           const tx = d.px + d.edge[0] * ((d.r ?? d.size) + ARROW.gap + lengthOf(d.p)), ty = d.py;
           taken.add([Math.min(d.px, tx) - 3, Math.min(d.py, ty) - 3, Math.max(d.px, tx) + 3, Math.max(d.py, ty) + 3]);
+        }
+      }
+      if (trend && scene.twin) {  // its caption, up and to the left of the line, where nothing is
+        const t = scene.twin, width = trend.text.length * 5.8;
+        find: for (const up of [10, 24, 40, 60, 84, 110]) for (const along of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
+          const left = t.x1 + (t.x2 - t.x1) * along - width - 12, base = t.y1 + (t.y2 - t.y1) * along - up, box = [left - 4, base - 12, left + width + 4, base + 5];
+          if (box[0] < m.l || box[1] < m.t || taken.hits(box) || others.hits(box)) continue;
+          taken.add(box);
+          Object.assign(t, { text: trend.text, dx: left - t.x1, dy: base - t.y1 });
+          break find;
         }
       }
       const label = (p, text, spots, clear) => {  // true once the text has found a free place by its dot

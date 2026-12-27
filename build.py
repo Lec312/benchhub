@@ -30,6 +30,14 @@ OSWORLD_JSON_URL = "https://osworld-v2.xlang.ai/static/data/leaderboard/official
 POSTTRAINBENCH_URL = "https://posttrainbench.com/scores-v1.2.js"
 KERNELBENCH_URL = "https://kernelbench.com/"
 RLI_URL = "https://labs.scale.com/leaderboard/rli"
+METR_URL = "https://metr.org/time-horizons/"  # CC BY 4.0
+METR_TH11_URL = "https://metr.org/assets/benchmark_results_1_1.yaml"
+METR_UPDATE_URL = "https://metr.org/blog/2026-11-20-q4-2026-capability-update/"  # each chart links the JSON it is drawn from
+METR_NAMES = {  # METR's names, as plain_name_id writes them, that Epoch lists under another
+    "claude35sonnet20240620": "Claude 3.5 Sonnet", "claude35sonnetold": "Claude 3.5 Sonnet",
+    "claude35sonnet20241022": "Claude 3.5 Sonnet (October 2024)", "claude35sonnetnew": "Claude 3.5 Sonnet (October 2024)",
+    "claude4opus": "Claude Opus 4", "claude41opus": "Claude Opus 4.1", "gpt4": "GPT-4 (Mar 2023)", "gpt41106": "GPT-4 Turbo (Nov 2023)",
+    "gpt4turbo": "GPT-4 Turbo (Apr 2024)", "gpt4o": "GPT-4o (May 2024)", "gpt520250807": "GPT-5"}
 EXTRA_SCORES_FILE = ROOT / "extra-scores.json"
 PLANS_URL = "https://mypriors.com/api/plan-prices"
 SNAPSHOT_URL = "https://raw.githubusercontent.com/adamholter/priors/data-live/data/snapshots/latest.json.gz"
@@ -986,9 +994,96 @@ def rli_results(page, rows):
     return out, missed
 
 
+def metr_chart(page, name):
+    """The tables of one chart of METR's update: every series' models, and its trends."""
+    link = re.search(rf'href="([^"]+\.json)"\s+download="{re.escape(name)}\.json"', page)
+    if not link:
+        raise ValueError(f"METR's update has no chart {name}")
+    tables = json.loads(download(urllib.parse.urljoin(METR_UPDATE_URL, link.group(1))))["panels"][0]["tables"]
+    return next(t["rows"] for t in tables if t["name"] == "models"), next(t["rows"] for t in tables if t["name"] == "frontier trends")
+
+
+def horizon_fit(points):
+    """log2(hours) as a straight line of ECI, least squares: `at(eci)` is the horizon with its 90% prediction interval."""
+    n = len(points)
+    xs, ys = [x for x, _ in points], [math.log2(y) for _, y in points]
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    left = sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, ys))
+    r2, spread, t = 1 - left / sum((y - my) ** 2 for y in ys), math.sqrt(left / (n - 2)), 1.645 + 1.52 / (n - 2)  # Student's t, 90%
+
+    def at(x):
+        mid, off = my + slope * (x - mx), t * spread * math.sqrt(1 + 1 / n + (x - mx) ** 2 / sxx)
+        return tuple(rounded(2 ** v) for v in (mid, mid - off, mid + off))
+    return at, slope, r2
+
+
+def metr_horizons(models):
+    """METR's time horizons in hours, per Epoch model. The 50% horizon is the one on METR's current suite (TH1.1 and TH2
+    together), else on TH1.1 alone; a model METR has not measured gets the horizon its ECI predicts, marked as such (`s` is ECI)."""
+    by_name = {plain_name_id(m["n"]): m for m in models}
+    missed = set()
+
+    def find(name):
+        key = plain_name_id(name)
+        found = by_name.get(plain_name_id(METR_NAMES.get(key, name)))
+        if not found:
+            missed.add(name)
+        return found
+
+    page = download(METR_UPDATE_URL).decode("utf-8")
+    current, trend = metr_chart(page, "headline-panel2")
+    strict, strict_trend = metr_chart(page, "th-trends-separate-task-sets-p80")
+    scores, about, fitted = {}, {}, []
+    key, measured, p80 = "p:board-metr-th", "p:board-metr-th-measured", "p:board-metr-th-p80"
+
+    def put(model, suite, minutes, low, high):
+        hours = rounded(minutes / 60)
+        scores.setdefault(model["id"], {}).update({key: hours, measured: hours})
+        about[model["id"]] = {"s": suite, "lo": rounded(low / 60), "hi": rounded(high / 60)}
+
+    for row in current:
+        if model := find(row["model"]):
+            put(model, "TH1.1 + TH2", row["horizon_minutes"], row["horizon_minutes_low_95"], row["horizon_minutes_high_95"])
+            if "eci" in model:
+                fitted.append((model["eci"], row["horizon_minutes"] / 60))
+    for name, body in re.findall(r"(?ms)^  (\w+):\n(    benchmark_name.*?)(?=^  \w|\Z)", download(METR_TH11_URL).decode("utf-8").replace("\r", "")):
+        model = find(re.sub(r"_inspect$", "", name))
+        block = re.search(r"p50_horizon_length:\s+ci_high: ([\d.]+)\s+ci_low: ([\d.]+)\s+estimate: ([\d.]+)", body)
+        if model and block and model["id"] not in about:
+            high, low, mid = map(float, block.groups())
+            put(model, "TH1.1", mid, low, high)
+    for row in strict:
+        if row["series"] == "TH1.1" and (model := find(row["model"])):
+            scores.setdefault(model["id"], {})[p80] = rounded(row["horizon_minutes"] / 60)
+    if len(current) < 12 or len(fitted) < 12 or len(about) < 25:
+        raise ValueError(f"only {len(about)} METR horizons, {len(fitted)} of them with an ECI")
+
+    at, slope, r2 = horizon_fit(fitted)
+    if r2 < 0.9:
+        raise ValueError(f"ECI no longer predicts METR's horizons (R2 {r2:.2f})")
+    least, most = min(x for x, _ in fitted), max(x for x, _ in fitted)
+    for m in models:
+        if m["id"] not in about and m.get("eci", 0) >= least:  # nothing below the weakest model of the fit
+            mid, low, high = at(m["eci"])
+            scores.setdefault(m["id"], {})[key] = mid
+            about[m["id"]] = {"s": "ECI", "lo": low, "hi": high, **({"past": True} if m["eci"] > most else {})}
+
+    def dated(row):
+        return {"from": [row["from"], rounded(row["horizon_minutes_from"] / 60)], "to": [row["to"], rounded(row["horizon_minutes_to"] / 60)],
+                "text": f"METR's trend: doubles every {row['doubling_months']:.1f} months"}
+    ends = (min(least, 100), max(most, 200))  # the chart cuts the line to its own range
+    lines = {key: {"eci": {"from": [ends[0], at(ends[0])[0]], "to": [ends[1], at(ends[1])[0]],
+                           "text": f"doubles every {1 / slope:.1f} ECI points · R² {r2:.2f}"}, "released": dated(trend[0])},
+             p80: {"released": dated(next(t for t in strict_trend if t["series"] == "TH1.1"))}}
+    lines[measured] = lines[key]
+    return scores, {"models": dict(sorted(about.items())), "lines": lines}, missed
+
+
 def update_boards():
     """Official first-party boards (ARC-AGI-3, OSWorld 2, PostTrainBench v1.2, KernelBench CUDA,
-    Remote Labor Index) plus verified lab-reported overrides from extra-scores.json."""
+    Remote Labor Index, METR's time horizons) plus verified lab-reported overrides from extra-scores.json."""
     rows, models = load_js(OUT)["rows"], load_js(EPOCH_OUT)["models"]
     priors_rows = load_js(PRIORS_OUT).get("rows", {})
     row_slugs = {r["slug"] for r in rows}
@@ -997,6 +1092,17 @@ def update_boards():
     ptb, ptb_missed = posttrainbench_results(download(POSTTRAINBENCH_URL).decode("utf-8"), rows)
     kb, kb_missed = kernelbench_results(download(KERNELBENCH_URL).decode("utf-8"), rows)
     rli, rli_missed = rli_results(download(RLI_URL).decode("utf-8"), rows)
+
+    old = load_js(BOARDS_OUT)
+    try:
+        horizons, metr, metr_missed = metr_horizons(models)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, StopIteration) as error:  # the other boards go on without it
+        print(f"::warning::METR data not refreshed: {error!r}")
+        horizons = {name: kept for name, vals in old.get("epoch", {}).items()
+                    if (kept := {k: v for k, v in vals.items() if k.startswith("p:board-metr-")})}
+        metr, metr_missed = old.get("metr"), set()
+    for name, vals in horizons.items():
+        osw_ep.setdefault(name, {}).update(vals)
 
     merged_rows = {}
     for source_map in (arc, osw_aa, ptb, kb, rli):
@@ -1024,9 +1130,12 @@ def update_boards():
                 ("p:board-posttrainbench-v1-2", "Agentic", "PostTrainBench v1.2", "%", "https://posttrainbench.com/?version=v1.2", False, {}),
                 ("p:board-kernelbench-cuda", "Coding", "KernelBench CUDA", "%", "https://kernelbench.com/#cuda", False, {}),
                 ("p:board-rli", "Professional", "Remote Labor Index", "%", RLI_URL, False, {}),
+                *((("p:board-metr-th", "Agentic", "METR time horizon", "h", METR_URL, False, {"epoch": True, "expo": True}),
+                   ("p:board-metr-th-measured", "Agentic", "METR time horizon (measured only)", "h", METR_URL, True, {"epoch": True, "expo": True}),
+                   ("p:board-metr-th-p80", "Agentic", "METR time horizon (80% success, TH1.1)", "h", METR_UPDATE_URL, True, {"epoch": True, "expo": True}))
+                  if metr else ()),
             )]
-    fresh = {"cols": cols, "rows": dict(sorted(merged_rows.items())), "epoch": dict(sorted(osw_ep.items()))}
-    old = load_js(BOARDS_OUT)
+    fresh = {"cols": cols, "rows": dict(sorted(merged_rows.items())), "epoch": dict(sorted(osw_ep.items())), **({"metr": metr} if metr else {})}
     for part, key, least in (("rows", "p:board-arc-agi-3", 15), ("epoch", "p:board-osworld-2", 6),
                              ("rows", "p:board-posttrainbench-v1-2", 12), ("rows", "p:board-kernelbench-cuda", 10),
                              ("rows", "p:board-rli", 10)):
@@ -1035,7 +1144,7 @@ def update_boards():
             raise ValueError(f"only {count} {key} scores (previously {before})")
     for name, missed in (("ARC-AGI-3", arc_missed), ("OSWorld 2", osw_missed),
                          ("PostTrainBench v1.2", ptb_missed), ("KernelBench CUDA", kb_missed),
-                         ("Remote Labor Index", rli_missed)):
+                         ("Remote Labor Index", rli_missed), ("METR time horizon", metr_missed)):
         if missed:
             print(f"{name}: {len(missed)} results match no model here: {', '.join(sorted(missed))}")
     if {k: v for k, v in old.items() if k != "date"} == fresh:
@@ -1043,7 +1152,8 @@ def update_boards():
         return
     body = json.dumps({"date": f"{datetime.now(timezone.utc):%Y-%m-%d}", **fresh}, ensure_ascii=False, separators=(",", ":"))
     BOARDS_OUT.write_text(f"const BOARDS = {body};\n", encoding="utf-8", newline="\n")
-    print(f"wrote boards: {len(arc)} ARC-AGI-3, {len(osw_ep)} OSWorld 2 ep / {len(osw_aa)} AA, {len(ptb)} PostTrainBench v1.2, {len(kb)} KernelBench CUDA, {len(rli)} RLI")
+    print(f"wrote boards: {len(arc)} ARC-AGI-3, {sum("p:board-osworld-2" in v for v in osw_ep.values())} OSWorld 2 ep / {len(osw_aa)} AA, {len(ptb)} PostTrainBench v1.2, {len(kb)} KernelBench CUDA, {len(rli)} RLI, "
+          + f"{sum('p:board-metr-th-measured' in v for v in horizons.values())} METR horizons and {sum(a['s'] == 'ECI' for a in (metr or {}).get('models', {}).values())} predicted")
 
 
 def update_aa():
