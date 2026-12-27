@@ -555,21 +555,30 @@ const GPU_BY_ID = new Map(GPU_PRESETS.map(p => [p[0], p]));
 const presetOptions = () => [...Map.groupBy(GPU_PRESETS, p => p[6])].map(([group, list]) =>
   `<optgroup label="${esc(group)}">${list.map(([id, lbl]) => `<option value="${esc(id)}">${esc(lbl)}</option>`).join('')}</optgroup>`).join('');
 // 17¢ is the US average residential rate (EIA, 2026). 32 GB of system RAM is what most machines have; a big MoE spills its experts into it.
-// meas: every model the user timed, as { model, q, bits, tps }; q is 'auto' (whatever Precision picks for it), 'native', 'bits' or a FORMATS name.
-const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: 1, ram: 32, ram_bw: 80, ctx: 32768, fitOnly: false, meas: [] };
-const LOCAL_PROMPT = `I want to price running open-weight LLMs on my own hardware for BenchHub (lec312.github.io/benchhub).
+// meas: every model the user timed, as { model, q, bits, tps, sd, plain }; q is 'auto' (whatever Precision picks for it), 'native', 'bits' or a
+// FORMATS name; sd is 'on' or 'off' when the user says whether the timing had speculative decoding, '' when the page is to tell; plain is the
+// same model's speed with it off, when known. spec: '' takes each model's own gain (DRAFTERS); a number is taken for every model not timed.
+const LOCAL_DEFAULT = { on: false, preset: 'rtx5090', name: 'RTX 5090 (32 GB)', count: 1, vram: 32, bw: 1792, watts: 475, cents: 17, prec: 'fit:Q4', bits: 2.5, spec: '', ram: 32, ram_bw: 80, ctx: 32768, fitOnly: false, meas: [], v: 2 };
+const LOCAL_PROMPT = `Fill in my hardware for BenchHub (lec312.github.io/benchhub), which prices open-weight LLMs on my own machine. Reply with ONE JSON object and nothing else.
 
-IMPORTANT — DO NOT BE LAZY:
-If you have shell/file/tool access on this machine (or already know my rig from our conversation), INSPECT AND MEASURE EVERYTHING YOU CAN FIRST instead of asking me. Only ask me for values you genuinely cannot discover locally (such as my electricity rate if unknown, or my minimum quantization floor) — 0 questions if you already know everything, otherwise at most 2 short questions. Then reply with ONE LINE OF JSON and nothing else.
+If you can run commands on this machine, look everything up yourself, read-only: do not change settings, load models or start long jobs without asking me. If you cannot, ask me at most 3 short questions in one message. Never guess: leave out any field you do not know, and the page fills in a sensible value.
 
-What to inspect/measure automatically when you have local access (or ask only if you have no local access):
-- GPU & power: run nvidia-smi --query-gpu=name,memory.total,power.limit,power.draw --format=csv (or rocm-smi --showpower / sudo powermetrics --samplers gpu_power). Check router/server configs or logs for active power cap. watts = (generating - idle) / 0.9 summed over GPUs (marginal active decode wall draw, NOT raw power limit).
-- System RAM: inspect installed GB and DDR speed (Win32_PhysicalMemory, /proc/meminfo, sysctl hw.memsize).
-- Local LLM server, model(s), quantization & ACTUAL measured tok/s: check running inference processes, configs, and logs (Basalt, llama.cpp / llama-server, LM Studio, Ollama, vLLM, SGLang, etc.) for EVERY model I actually run, its exact quantization or bits/weight, speculative decoding (MTP, EAGLE, DSpark, draft model), and real logged or freshly timed output (decode) tok/s on a short prompt. Time every model you can: each one sharpens the estimate for all the others.
-- Electricity rate: total bill divided by kWh (delivery & taxes included, USD). Use 0.17 if unknown and mention only if asking.
+1. GPU: nvidia-smi --query-gpu=name,memory.total --format=csv (AMD: rocm-smi; Mac: system_profiler SPHardwareDataType). "gpu" is the plain product name, such as "RTX 5090" or "M4 Max".
+2. "ram": installed system RAM in GB (0 on a Mac or other unified memory).
+3. "watts": extra wall power while generating = (GPU draw while generating - idle draw) / 0.9, summed over GPUs. Only if measured during a reply; it is not the power limit.
+4. "kwh": my electricity price in US dollars per kWh, only if I have told you.
+5. "measured": how fast the models I really use run. This matters most.
+   - Find my server (llama.cpp, Ollama, LM Studio, vLLM, SGLang, Basalt or other) and read its logs, stats files and config.
+   - "tps" is output (decode) speed for one reply at a time, averaged over ordinary use: total generated tokens / total decode seconds over as many replies as the log holds. Not the best reply, not a benchmark of easy structured text, not prompt-processing speed, not several requests added together.
+   - "speculative": true if a draft model, MTP, EAGLE, DFlash, DSpark or n-gram lookup was on for those replies, false if it was off. Leave it out if you cannot tell.
+   - "plain_tps": the same model's speed with speculation off, only if you have a real figure for it.
+   - "quant": the weights' format ("Q4_K_M", "NVFP4", "FP8" ...) or average bits per weight as a number: file size in bytes x 8 / total parameters.
+   - "model": the original model's name and size, such as "Qwen4 35B A3B", without the fine-tune's or uploader's name.
+   - One entry per model: the build I use most. If no log has a speed, time one ordinary reply of 300+ tokens on a model that is already loaded; otherwise use [].
 
-Reply with one line of JSON and nothing else:
-{"name":"short rig label","count":number of GPUs,"vram":GB per GPU (unified memory such as a Mac: what the GPU may use, about 75% of RAM),"bw":memory bandwidth per GPU in GB/s from the spec sheet (peak figure, not measured),"watts":marginal active decode wall watts as above,"kwh":US dollars per kWh,"ram":system RAM in GB (0 on unified memory),"ram_bw":system RAM bandwidth in GB/s (dual-channel DDR5 is about 80),"ctx":context length in tokens I run with,"speed":speed-up from speculative decoding (used only when measured is empty; 1 when off, 1.3 to 1.8 typical),"floor":lowest quantization I accept ("Q8","Q6","Q5","Q4","Q3","Q2","Q1", or custom bits/weight like 2.5),"measured":[{"model":"exact model name as Artificial Analysis lists it","quant":"e.g. Q4_K_M, NVFP4, MXFP4, FP8, or bits/weight number","tps":actual measured output tokens per second}, one entry per model timed] or []}`;
+The shape, with made-up values:
+{"gpu":"RTX 4090","count":1,"vram":24,"ram":64,"watts":310,"kwh":0.17,"measured":[{"model":"Example 30B","quant":"Q4_K_M","tps":92,"speculative":true,"plain_tps":41}]}
+"vram" is GB per GPU; on unified memory, what the GPU may use (about 75% of the total). If it is a laptop GPU or an unusual one, add "bw": its spec-sheet memory bandwidth in GB/s.`;
 // Bits per weight. GGUF from llama.cpp's quantize table (Q8_0 8.5, Q6_K 6.56, Q5_K_M ~5.7, Q4_K_M ~4.85, Q3_K_M 3.91, Q2_K ~3.2, IQ1_M 1.75);
 // NVFP4 is 4 + 8/16 (an FP8 scale per 16), MXFP4 4 + 8/32 (an E8M0 scale per 32); 4-bit AWQ/GPTQ with group-128 scales about 4.25.
 const FORMATS = { BF16: 16, FP8: 8, Q8: 8.5, Q6: 6.56, Q5: 5.7, Q4: 4.85, NVFP4: 4.5, MXFP4: 4.25, AWQ: 4.25, Q3: 3.91, Q2: 3.2, Q1: 1.75 };
@@ -598,6 +607,14 @@ function measQuant(v) {
 // about 40 KB x sqrt(active billions). A model must fit with its context (32k unless Tuning says) beside it; a decode step reads about 4k of it.
 const kvPerToken = active => 40e-6 * Math.sqrt(active), KV_FIT = 32768, KV_READ = 4096;
 const BW_EFF = 0.75;  // decode reaches about 3/4 of the spec sheet's memory bandwidth
+// What speculative decoding (a drafter proposes tokens, the model checks several in one pass) multiplies a model's plain speed by, over a long
+// run of ordinary agent and chat replies, not on easy structured text, which gains more. Only models with a measured drafter are here; any other is
+// priced without one unless Speed x says otherwise. From server logs on an RTX 5090 under Basalt, December 2026: Muse Glimmer 1.5, 1,796
+// replies at 220 tok/s against 78 with it off; Qwen4 35B A3B, 5,061 replies at 443 against about 250 estimated; Inkling 2 Mini, 343 on
+// coding prompts against 240 timed plain. A dense model gains most: checking 16 tokens reads its weights once, as one token does.
+const DRAFTERS = [[/^muse glimmer 1\.5\b/, 2.8], [/^qwen4 35b a3b\b/, 1.8], [/^inkling 2 mini\b/, 1.4]];
+const drafterOf = r => { const n = baseName(r.family).replace(/-/g, ' '); return DRAFTERS.find(([pattern]) => pattern.test(n))?.[1] ?? 0; };
+const specOf = r => +L.spec > 0 ? +L.spec : drafterOf(r) || 1;
 const gangOf = n => 1 + 0.75 * (n - 1);  // tensor-parallel: each added GPU brings about 3/4 of one more card's bandwidth
 // Every open model with a known size, with the spellings a timing may name it by: Artificial Analysis's current ones first, then its
 // retired ones, then those only Epoch AI lists (some are AA's under another name, so a name matches AA's first).
@@ -639,7 +656,10 @@ function normLocal(saved) {
     }
   }
   l.meas = l.meas.filter(e => e && typeof e === 'object').map(e => ({ model: String(e.model || ''), q: MEAS_Q.some(([v]) => v === e.q) ? e.q : 'auto',
-    bits: +e.bits > 0 ? +e.bits : 4, tps: +e.tps > 0 ? +e.tps : 0 }));
+    bits: +e.bits > 0 ? +e.bits : 4, tps: +e.tps > 0 ? +e.tps : 0, sd: e.sd === 'on' || e.sd === 'off' ? e.sd : '', plain: +e.plain > 0 ? +e.plain : 0 }));
+  // before version 2, Speed x was 1 unless set, and set aside while any model was timed
+  if (saved && o.v !== 2 && (!(+l.spec > 0) || +l.spec === 1 || l.meas.some(e => e.tps > 0))) l.spec = '';
+  l.v = 2;
   for (const k of ['calModel', 'calQuant', 'calTps', 'calBits', 'customTps']) delete l[k];
   return l;
 }
@@ -648,7 +668,7 @@ const saveLocal = () => store.set('aa-rig', L);
 function setMeas(model, tps) {  // a speed typed beside a model in the comparison
   if (!(tps > 0)) { L.meas = L.meas.filter(e => e.model !== model); return; }
   const e = L.meas.find(e => e.model === model);
-  if (e) e.tps = tps; else L.meas.push({ model, q: 'auto', bits: +L.bits || 4, tps });
+  if (e) { e.tps = tps; delete e.plain; } else L.meas.push({ model, q: 'auto', bits: +L.bits || 4, tps });
 }
 function applyPreset(id, count = L.count) {
   const wasUnified = !!GPU_BY_ID.get(L.preset)?.[5], p = GPU_BY_ID.get(id) ?? GPU_BY_ID.get('custom');
@@ -705,49 +725,84 @@ function gpuName() {
   } catch { return ''; }
 }
 let pasteMisses = [];  // names in the last paste that match no open model
-function parseRigReply(text) {  // the line of JSON the prompt asks for, wherever it is in the reply
-  pasteMisses = [];
-  const jm = text.match(/\{[\s\S]*\}/);
-  if (jm) {
-    try {
-      const o = JSON.parse(jm[0]);
-      if (!['vram', 'bw', 'watts', 'kwh', 'measured'].some(k => k in o)) return false;
-      const num = v => v === null || v === '' || !Number.isFinite(+v) || +v < 0 ? undefined : +v;
-      const n = Math.max(1, Math.round(num(o.count) || 1)), kwh = num(o.kwh), speed = num(o.speed ?? o.spec);
-      if (o.name) L.name = String(o.name).slice(0, 60);
-      L.count = n;
-      if (num(o.vram)) L.vram = Math.round(num(o.vram) * n);  // the prompt asks per GPU
-      if (num(o.bw)) L.bw = Math.round(num(o.bw) * gangOf(n));
-      if (num(o.watts) !== undefined) L.watts = num(o.watts);
-      if (kwh !== undefined) L.cents = kwh <= 2 ? +(kwh * 100).toFixed(2) : kwh;
-      else if (num(o.cents) !== undefined) L.cents = num(o.cents);
-      L.spec = speed ?? 1;
-      if (num(o.ram) !== undefined) L.ram = num(o.ram);
-      if (num(o.ram_bw)) L.ram_bw = num(o.ram_bw);
-      if (num(o.ctx ?? o.context) !== undefined) L.ctx = Math.round(num(o.ctx ?? o.context));
-      const fix = o.precision ?? o.format;
-      if (fix === 'native') L.prec = 'is:native';
-      else if (num(fix)) Object.assign(L, { prec: 'is:bits', bits: num(fix) });
-      else if (FORMATS[fmtOf(fix)]) L.prec = 'is:' + fmtOf(fix);
-      else if (num(o.floor)) Object.assign(L, { prec: 'fit:bits', bits: num(o.floor) });
-      else if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
-      // measured: one timing or a list of them; models (the older prompt): { name: tok/s } or { name: { tps, quant } }
-      const timed = Array.isArray(o.measured) ? [...o.measured] : o.measured && typeof o.measured === 'object' ? [o.measured] : [];
-      const perModel = o.models ?? o.custom_tps;
-      if (perModel && typeof perModel === 'object' && !Array.isArray(perModel))
-        for (const [k, v] of Object.entries(perModel)) timed.push(v && typeof v === 'object' ? { model: k, ...v } : { model: k, tps: v });
-      L.meas = [];  // a new rig's paste replaces the old timings
-      for (const t of timed) {
-        const tps = num(t?.tps ?? t?.speed), named = t?.model ?? t?.name, model = tps > 0 ? findLocalModel(named) : '';
-        if (!model) { if (tps > 0 && named) pasteMisses.push(String(named).slice(0, 60)); continue; }
-        const { q, bits } = measQuant(t.quant ?? t.q ?? t.format ?? t.bits);
-        L.meas = [...L.meas.filter(e => e.model !== model), { model, q, bits: bits ?? (+L.bits || 4), tps }];
-      }
-      L.preset = 'custom'; L.on = true; delete L.unset;
-      return true;
-    } catch {}
+// Every {...} in a text that parses, outermost first in order: an answer may come with prose, a code fence, curly quotes or a stray comma.
+function jsonObjects(text) {
+  const out = [];
+  for (let i = text.indexOf('{'); i >= 0; i = text.indexOf('{', i + 1)) {
+    let depth = 0, quoted = false, end = -1;
+    for (let j = i; j < text.length; j++) {
+      const c = text[j];
+      if (quoted) { if (c === '\\') j++; else if (c === '"') quoted = false; }
+      else if (c === '"') quoted = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && !--depth) { end = j; break; }
+    }
+    if (end < 0) continue;
+    const raw = text.slice(i, end + 1);
+    for (const s of [raw, raw.replace(/,(\s*[}\]])/g, '$1')]) {
+      try { out.push(JSON.parse(s)); i = end; break; } catch {}
+    }
   }
-  return false;
+  return out;
+}
+const RIG_KEYS = ['gpu', 'vram', 'bw', 'watts', 'kwh', 'measured'];
+function parseRigReply(text) {  // the JSON the prompt asks for, wherever it is in the reply; the last one, if the prompt's example is there too
+  pasteMisses = [];
+  const find = t => jsonObjects(t).filter(o => RIG_KEYS.some(k => k in o)).pop();
+  const o = find(text) ?? find(text.replace(/[\u201c\u201d]/g, '"'));
+  if (!o) return false;
+  const num = v => v === null || v === '' || typeof v === 'boolean' || !Number.isFinite(+v) || +v < 0 ? undefined : +v;
+  // a figure that may be written with its unit: 24, "24 GB", "$0.17", "~1,099 tok/s"
+  const amount = v => num(v) ?? (typeof v === 'string' ? num(v.replace(/(\d),(?=\d{3}\b)/g, '$1').match(/\d*\.?\d+/)?.[0] ?? '') : undefined);
+  const gb = v => { const n = amount(v); return n >= 2000 ? Math.round(n / 1024) : n; };  // nvidia-smi answers in MiB
+  const n = Math.min(64, Math.max(1, Math.round(amount(o.count) || 1))), kwh = amount(o.kwh), speed = amount(o.speed ?? o.spec);
+  const says = String(o.gpu ?? o.name ?? '').replace(/^\s*\d+\s*[x\u00d7]\s*/i, '').trim(), vram = gb(o.vram);
+  // What the answer leaves out comes from the card it names, not from the rig that was here before.
+  const { words, size } = rigParts(says.replace(/\((?:TM|R)\)/gi, '')), named = words.length ? rigMatches({ words, size: size ?? vram }) : [];
+  // A Mac's share for the GPU is anyone's estimate, 65 to 90% of its memory, so its nearest size is taken.
+  const near = p => Math.abs(p[2] - vram) <= (p[5] ? p[2] * 0.2 : 1);
+  const card = vram ? named.filter(near).sort((a, b) => Math.abs(a[2] - vram) - Math.abs(b[2] - vram))[0] ?? named[0] : named[0];
+  if (!card && !vram && !Array.isArray(o.measured)) return false;
+  const was = L;
+  L = { ...structuredClone(LOCAL_DEFAULT), on: true, fitOnly: was.fitOnly, prec: was.prec, bits: was.bits, cents: was.cents };
+  if (!card && !vram) for (const k of ['preset', 'name', 'count', 'vram', 'bw', 'watts', 'ram', 'ram_bw']) L[k] = was[k];  // only speeds: the same rig
+  else {
+    const fallback = card ?? GPU_BY_ID.get('custom'), count = fallback[5] ? 1 : n;
+    const own = card && (!vram || near(card)) && !(amount(o.bw) && Math.abs(amount(o.bw) / card[3] - 1) > 0.1);  // the card as listed
+    L.preset = own ? card[0] : 'custom';
+    L.count = count;
+    L.name = ((count > 1 ? `${count}× ` : '') + (own ? card[1] : says || 'Custom rig')).slice(0, 60);
+    L.vram = Math.round((own ? card[2] : vram || fallback[2]) * count);
+    L.bw = Math.round((own ? card[3] : amount(o.bw) || fallback[3]) * gangOf(count));
+    L.watts = Math.round(fallback[4] * count);
+    const ram = gb(o.ram);
+    if (own && card[5]) { L.ramKept = LOCAL_DEFAULT.ram; L.ram = 0; } else if (ram !== undefined) L.ram = ram;
+  }
+  if (amount(o.watts) > 0) L.watts = amount(o.watts);
+  if (kwh > 0) L.cents = kwh <= 2 ? +(kwh * 100).toFixed(2) : kwh;
+  else if (amount(o.cents) > 0) L.cents = amount(o.cents);
+  if (amount(o.ram_bw)) L.ram_bw = amount(o.ram_bw);
+  const fix = o.precision ?? o.format;
+  if (fix === 'native') L.prec = 'is:native';
+  else if (num(fix)) Object.assign(L, { prec: 'is:bits', bits: num(fix) });
+  else if (FORMATS[fmtOf(fix)]) L.prec = 'is:' + fmtOf(fix);
+  else if (num(o.floor)) Object.assign(L, { prec: 'fit:bits', bits: num(o.floor) });
+  else if (LADDER.includes(fmtOf(o.floor))) L.prec = 'fit:' + fmtOf(o.floor);
+  // measured: one timing or a list of them; models (an older prompt): { name: tok/s } or { name: { tps, quant } }
+  const timed = Array.isArray(o.measured) ? [...o.measured] : o.measured && typeof o.measured === 'object' ? [o.measured] : [];
+  const perModel = o.models ?? o.custom_tps;
+  if (perModel && typeof perModel === 'object' && !Array.isArray(perModel))
+    for (const [k, v] of Object.entries(perModel)) timed.push(v && typeof v === 'object' ? { model: k, ...v } : { model: k, tps: v });
+  for (const t of timed) {
+    const tps = amount(t?.tps ?? t?.speed), named = t?.model ?? t?.name, model = tps > 0 ? findLocalModel(named) : '';
+    if (!model) { if (tps > 0 && named) pasteMisses.push(String(named).slice(0, 60)); continue; }
+    if (L.meas.some(e => e.model === model)) continue;  // the first of a model's builds is the one used most
+    const { q, bits } = measQuant(t.quant ?? t.q ?? t.format ?? t.bits), plain = amount(t.plain_tps) || 0, flag = t.speculative ?? t.spec;
+    const sd = flag === true || /^(true|yes|on)$/i.test(flag) ? 'on' : flag === false || /^(false|no|off)$/i.test(flag) ? 'off' : '';
+    L.meas.push({ model, q, bits: bits ?? (+L.bits || 4), tps, sd, plain });
+  }
+  if (speed > 1 && !L.meas.length) L.spec = speed;
+  return true;
 }
 // How one model runs on the rig, from first principles: the format it gets, where its weights sit, and the three parts of a decode step:
 // reading the active weights and some KV cache from VRAM, reading the spilled share from system RAM, and a fixed cost per token
@@ -777,44 +832,53 @@ function physLocal(r, m) {
     tOvh: isMoe ? 0.0022 : 0.0015,  // kernel launch / MoE router latency floor
   };
 }
-// The rig's own speed, fitted to every model the user timed. A step takes a x (memory time) + b x (fixed time): a below 1 is memory
-// moving faster than 3/4 of the spec sheet (or speculative decoding), b the engine's fixed cost against the default. With no timing,
-// a = b = 1 / Speed x. Each timing is one equation, a·x + b·y = 1, with x and y the step's two parts over its measured time; two or
-// more timings of different sizes are solved by least squares on that relative error, so a slow model counts as much as a fast one.
-// One timing, or several of one size, cannot tell the parts apart: a slower rig is taken as slower throughout (a = b), a faster one
-// first as a leaner fixed cost (b), and only past none as faster memory (a). The models timed keep their own figures exactly.
+// The rig's own speed, fitted to the models the user timed. A step takes a x (memory time) + b x (fixed time): a below 1 is memory moving
+// faster than 3/4 of the spec sheet, b the engine's fixed cost against the default. With no timing, a = b = 1. Each timing is one equation,
+// a·x + b·y = 1, with x and y the step's two parts over its measured time; two or more of different sizes are solved by least squares on that
+// relative error, so a slow model counts as much as a fast one. One timing, or several of one size, cannot tell the parts apart: a slower rig
+// is taken as slower throughout (a = b), a faster one as a leaner fixed cost first, and only past that as faster memory.
+// Speculative decoding belongs to a model and its drafter, not to the rig: a timing that has it says nothing about how fast the memory is, so it
+// is fitted by its plain speed when that is known and otherwise keeps its own figure and leaves the other estimates alone. No fit goes past
+// what a rig can do: A_MIN is all of the spec sheet's bandwidth, B_MIN a quarter of the default fixed cost.
+const A_MIN = BW_EFF, B_MIN = 0.25;
 let CAL = { a: 1, b: 1, n: 0, note: '', title: '', pred: new Map() }, measBy = new Map();
+// Did this timing have speculative decoding? As the user says; else when it is past what the rig could do without, or well past the plain
+// estimate of a model known to run with a drafter.
+function speculated(m, r, p) {
+  if (m.sd) return m.sd === 'on';
+  if (m.plain > 0 && m.tps > m.plain * 1.15) return true;
+  return m.tps * (A_MIN * (p.tVram + p.tRam) + B_MIN * p.tOvh) > 1 || (drafterOf(r) > 1 && m.tps * (p.tVram + p.tRam + p.tOvh) > 1.25);
+}
 function fitLocal() {
-  const spec = +L.spec > 0 ? +L.spec : 1;
-  CAL = { a: 1 / spec, b: 1 / spec, n: 0, note: '', title: '', pred: new Map() };
+  CAL = { a: 1, b: 1, n: 0, note: '', title: '', pred: new Map() };
   measBy = new Map();
   const pts = [];
   for (const m of L.meas) {
     const r = m.tps > 0 && !measBy.has(m.model) && localModels().find(x => x.model === m.model)?.r;
     if (!r) continue;
-    measBy.set(m.model, m);
-    const p = physLocal(r, m);
-    pts.push({ model: m.model, tps: m.tps, x: (p.tVram + p.tRam) * m.tps, y: p.tOvh * m.tps });
+    const p = physLocal(r, m), drafted = speculated(m, r, p), plain = drafted ? m.plain : m.tps;
+    measBy.set(m.model, { ...m, drafted });
+    if (plain > 0) pts.push({ model: m.model, tps: m.tps, x: (p.tVram + p.tRam) * plain, y: p.tOvh * plain });
   }
   if (!pts.length) return;
   const sum = f => pts.reduce((s, p) => s + f(p), 0);
   const xx = sum(p => p.x * p.x), yy = sum(p => p.y * p.y), xy = sum(p => p.x * p.y), x1 = sum(p => p.x), y1 = sum(p => p.y);
-  const det = xx * yy - xy * xy;
+  const det = xx * yy - xy * xy, bestA = b => Math.max(A_MIN, (x1 - b * xy) / xx), bestB = a => Math.max(B_MIN, (y1 - a * xy) / yy);
   let a = NaN, b = NaN;
-  if (pts.length > 1 && det > 1e-4 * xx * yy) {
+  if (pts.length > 1 && det > 0.02 * xx * yy) {
     a = (x1 * yy - y1 * xy) / det; b = (y1 * xx - x1 * xy) / det;
-    if (b < 0) { b = 0; a = x1 / xx; }  // no fixed cost left: memory alone
-  }
-  if (!(a > 0 && b >= 0)) {
+    if (a < A_MIN) { a = A_MIN; b = bestB(a); }
+    else if (b < B_MIN) { b = B_MIN; a = bestA(b); }
+  } else {
     const k = sum(p => p.x + p.y) / sum(p => (p.x + p.y) ** 2);  // one factor on the whole step
     if (k >= 1) a = b = k;
-    else { a = 1; b = (y1 - xy) / yy; if (b < 0) { b = 0; a = x1 / xx; } }
+    else { b = bestB(1); a = b > B_MIN ? 1 : bestA(b); }
   }
   const sheet = Math.max(10, +L.bw || 1000), gbps = sheet * BW_EFF / a, ms = b * 2.2;
   CAL = { a, b, n: pts.length, pred: new Map(pts.map(p => [p.model, p.tps / (a * p.x + b * p.y)])),
     note: `${pts.length} timed · ≈${Math.round(gbps)} GB/s, ${ms.toFixed(1)} ms/token`,
-    title: `Fitted to ${pts.length === 1 ? 'the model' : `the ${pts.length} models`} you timed: memory moves at about ${Math.round(gbps)} GB/s`
-      + ` (${Math.round(gbps / sheet * 100)}% of the ${Math.round(sheet)} GB/s spec sheet; past 100% is speculative decoding),`
+    title: `Fitted to ${pts.length === 1 ? 'the plain speed' : `the ${pts.length} plain speeds`} you gave: memory moves at about ${Math.round(gbps)} GB/s`
+      + ` (${Math.round(gbps / sheet * 100)}% of the ${Math.round(sheet)} GB/s spec sheet),`
       + ` and each token costs ${ms.toFixed(1)} ms besides (an MoE; a dense model ${(b * 1.5).toFixed(1)} ms). Every model you did not time is estimated from these;`
       + (pts.length === 1 ? ' one timing cannot tell the two apart, so time a second model of a different size to pin both down.' : ' the ones you timed keep your figures.') };
 }
@@ -824,7 +888,8 @@ function estimateLocal(r) {
   if (!p) return null;
   const { q, bpw, nat, wGb, ramFrac } = p;
   const tVram = CAL.a * p.tVram, tRam = CAL.a * p.tRam, tOvh = CAL.b * p.tOvh, tFit = tVram + tRam + tOvh;
-  const fitTps = 1 / tFit, tps = m ? m.tps : fitTps;  // a measured speed already holds any speculative decoding
+  // plainTps: one token per pass; a drafter multiplies it. A measured speed already holds its own.
+  const plainTps = 1 / tFit, spec = m && !m.drafted ? 1 : specOf(r), fitTps = plainTps * spec, tps = m ? m.tps : fitTps;
   // A decoding GPU draws near its limit even when memory is not the bottleneck (an RTX 5090 decoding Inkling 2 Mini at 400 W drew
   // 383 to 391 W), so its draw falls only while it waits on system RAM, and the CPU streaming the spilled weights adds about 60 W.
   const watts = Math.max(0, (+L.watts || 0) * (tVram + tOvh) / tFit + 60 * tRam / tFit);
@@ -835,9 +900,10 @@ function estimateLocal(r) {
   const offl = ramFrac > 0 ? ` · ${Math.round(ramFrac * 100)}% in RAM` : '';
   const gang = L.count > 1 ? ` · ${L.count} GPUs tensor-parallel` : '';
   const lossy = bpw < 4 && q !== nat[0] ? ` · AA scored it at ${nat[0]}: expect a lower score` : '';  // below 4 bits quality falls off
-  const tpsTag = m ? `${Math.round(tps)} tok/s (measured)` : `~${Math.round(tps)} tok/s${CAL.n ? ' (fitted to your timings)' : ''}`;
+  const tpsTag = m ? `${Math.round(tps)} tok/s (measured${m.drafted ? ', with speculative decoding' : ''})`
+    : `~${Math.round(tps)} tok/s${spec !== 1 ? ` (~${Math.round(plainTps)} plain × ${+spec.toFixed(2)} speculative decoding)` : ''}${CAL.n ? ' (fitted to your timings)' : ''}`;
   const note = `Local · ${q}${offl} · ${tpsTag} · ${Math.round(watts)}W @ ${+L.cents}¢/kWh${wGb > 0 ? ` · ${wGb.toFixed(1)} GB` : ''}${gang}${lossy}`;
-  return { q, tps, fitTps, watts, priceOut, cost, time, wGb, ramFrac, measured: !!m, note };
+  return { q, tps, fitTps, plainTps, spec, watts, priceOut, cost, time, wGb, ramFrac, measured: !!m, note };
 }
 const isCostCol = k => k === 'cost' || k === 'run_cost' || k === 'price_out' || k === 'sub_cost' || k === 'sub_run' || k === 'local_cost' || k === 'local_price' || /\.(\$s?)$/.test(k);
 
@@ -982,7 +1048,7 @@ function applyPlans(speedsToo = true) {  // false when only the plans have chang
     r.localUsed = false;
     if (loc) {
       r.local_tps = loc.tps; r.local_price = loc.priceOut; r.local_q = loc.q; r.localNote = loc.note;
-      r.localMeasured = loc.measured; r.localGb = loc.wGb; r.localRamFrac = loc.ramFrac; r.localFitTps = loc.fitTps;
+      r.localMeasured = loc.measured; r.localGb = loc.wGb; r.localRamFrac = loc.ramFrac; r.localFitTps = loc.fitTps; r.localPlainTps = loc.plainTps; r.localSpec = loc.spec;
       if (loc.cost !== undefined) r.local_cost = loc.cost; else delete r.local_cost;
       if (loc.time !== undefined) r.local_time = loc.time; else delete r.local_time;
       if (L.on) {
@@ -999,7 +1065,7 @@ function applyPlans(speedsToo = true) {  // false when only the plans have chang
       }
     } else {
       delete r.local_tps; delete r.local_price; delete r.local_cost; delete r.local_time; delete r.local_q; delete r.localNote;
-      r.localMeasured = false; r.localGb = 0; r.localRamFrac = 0; delete r.localFitTps;
+      r.localMeasured = false; r.localGb = 0; r.localRamFrac = 0; delete r.localFitTps; delete r.localPlainTps; delete r.localSpec;
     }
   }
 }
@@ -3361,10 +3427,6 @@ function drawLocal() {
   setHidden(document.querySelector('#locform [data-loc="count"]'), unified || L.preset === 'custom');  // a custom rig's VRAM and bandwidth are its totals
   document.querySelector('[data-loc="ram"]').disabled = unified;
   setHidden(document.querySelector('[data-loc="bits"]'), !L.prec.endsWith('bits'));
-  const spec = document.querySelector('[data-loc="spec"]');
-  spec.disabled = CAL.n > 0;  // a measured speed already holds it
-  setAttr(spec, 'title', CAL.n > 0 ? 'Your timings already hold any speculative decoding, so this is set aside while there are any'
-    : 'Speculative decoding (MTP, EAGLE, a draft model) or a faster engine: 1 when off, 1.3 to 1.8 is typical');
   setText($('locbadge'), L.on ? 'ON' : '');
   const rig = $('locrig');
   if (rig !== document.activeElement) rig.value = L.unset ? '' : L.name;
@@ -3373,8 +3435,8 @@ function drawLocal() {
   setText($('locsum'), [rigSays, L.unset ? `${rigSays ? 'Until then this shows' : 'Type yours above; until then this shows'} an RTX 5090.` : `Runs ${fits} of ${open.length} current open models.`].filter(Boolean).join(' '));
   const { prec } = L, tune = document.querySelector('#locadv [data-loc="prec"]');
   setText($('loctune'), prec.endsWith('bits') ? `${prec.startsWith('fit') ? 'Best fit, down to' : 'Every model at'} ${L.bits} bits` : tune.selectedOptions[0]?.textContent ?? '');
-  setText($('loccal'), CAL.n ? `Estimates tuned to your ${CAL.n === 1 ? 'speed' : `${CAL.n} speeds`}` : 'Know yours? Type over it');
-  setAttr($('loccal'), 'title', CAL.title);
+  setText($('loccal'), CAL.n ? `Estimates tuned to your ${CAL.n === 1 ? 'speed' : `${CAL.n} speeds`}` : measBy.size ? 'Yours kept, the rest estimated' : 'Know yours? Type over it');
+  setAttr($('loccal'), 'title', CAL.title || (measBy.size ? 'Your speeds have speculative decoding, whose gain differs from model to model, so they do not change the other estimates. Mark one as plain, or time one without it, to tune the rest.' : ''));
   drawMeas();
 }
 // Filters → Local → Speed on your rig: the models the user timed, then the strongest that run well, each with a speed to type over. The rows
@@ -3396,21 +3458,23 @@ function drawMeas() {
       + `<label class="lm-tps"><input type="number" step="any" min="0" data-meas="tps" data-id="${id}" aria-label="${name}: tokens per second you measured"><span class="unit">tok/s</span></label>`
       + `<button class="b" data-act="rmmeas" data-id="${id}" aria-label="Remove your speed for ${name}" title="Back to the estimate">×</button>`
       + `<div class="lm-sub"><select data-meas="q" data-id="${id}" aria-label="${name}: the format you ran" title="The format you ran it in">${formats}</select>`
-      + `<input type="number" step="any" min="0.1" data-meas="bits" data-id="${id}" aria-label="${name}: bits per weight" title="Bits per weight"><span class="lm-note"></span></div></div>`;
+      + `<input type="number" step="any" min="0.1" data-meas="bits" data-id="${id}" aria-label="${name}: bits per weight" title="Bits per weight">`
+      + `<select data-meas="sd" data-id="${id}" aria-label="${name}: speculative decoding" title="Did this speed have speculative decoding (a draft model, MTP, EAGLE, n-gram lookup)? A plain speed also tunes the estimates of the other models"><option value=""></option><option value="on">Speculative</option><option value="off">Plain</option></select><span class="lm-note"></span></div></div>`;
   }).join(''));
   for (const el of box.children) {
     const r = localRow(el.dataset.model), e = L.meas.find(m => m.model === el.dataset.model), timed = e?.tps > 0, field = k => el.querySelector(`[data-meas="${k}"]`);
     const fill = (k, v) => { const f = field(k); if (f !== document.activeElement && f.value !== String(v)) f.value = v; };
     el.classList.toggle('timed', timed);
-    fill('tps', timed ? e.tps : ''); fill('q', e?.q ?? 'auto'); fill('bits', e?.bits ?? 4);
+    fill('tps', timed ? e.tps : ''); fill('q', e?.q ?? 'auto'); fill('bits', e?.bits ?? 4); fill('sd', e?.sd ?? '');
     setAttr(field('tps'), 'placeholder', r.local_tps > 0 ? `~${Math.round(r.local_tps)}` : '–');
-    setHidden(field('q'), !e); setHidden(field('bits'), e?.q !== 'bits');
+    setHidden(field('q'), !e); setHidden(field('sd'), !timed); setText(field('sd').options[0], `Auto: ${measBy.get(r.model)?.drafted ? 'speculative' : 'plain'}`); setHidden(field('bits'), e?.q !== 'bits');
     setText(field('q').options[0], r.local_q && e?.q === 'auto' ? `Auto: ${r.local_q}` : 'Auto');
     el.querySelector('[data-act]').style.visibility = e ? '' : 'hidden';
     const pred = CAL.n > 1 && timed ? CAL.pred.get(r.model) : 0;
     setText(el.querySelector('.lm-note'), !r.localFit ? 'Too big for this rig; type a speed if you do run it'
       : [!e && r.local_q, r.localGb > 0 && `${r.localGb.toFixed(1)} GB`, r.localRamFrac > 0 && `${Math.round(r.localRamFrac * 100)}% in RAM`,
-        r.local_price > 0 && `${show(r, 'local_price').replace(/^≈\s*/, '')} per M tokens`].filter(Boolean).join(' · '));
+        r.local_price > 0 && `${show(r, 'local_price').replace(/^≈\s*/, '')} per M tokens`,
+        !timed && r.localSpec > 1 && `~${Math.round(r.localPlainTps)} without speculative decoding`].filter(Boolean).join(' · '));
     setAttr(el.querySelector('.lm-note'), 'title', pred > 0 ? `The other estimates' fit would give ${Math.round(pred)} tok/s here` : '');
   }
 }
@@ -3427,7 +3491,7 @@ function rigChanged(before, message) {  // the whole rig was swapped: say so, wi
 function chooseRig(id, parts = {}) {
   const before = structuredClone(L), swap = id !== L.preset, had = swap ? L.meas.filter(e => e.tps > 0).length : 0;
   applyPreset(id, parts.count ?? (swap ? 1 : L.count));
-  if (swap) Object.assign(L, { meas: [], spec: 1 });  // speeds timed on another rig say nothing about this one
+  if (swap) Object.assign(L, { meas: [], spec: '' });  // speeds timed on another rig say nothing about this one
   if (parts.watts) L.watts = parts.watts;
   if (parts.cents) L.cents = parts.cents;
   if (parts.ram !== undefined && L.ram > 0) L.ram = parts.ram;
@@ -3437,7 +3501,7 @@ function chooseRig(id, parts = {}) {
 function customRig(name, parts) {
   const before = structuredClone(L);
   applyPreset('custom');
-  Object.assign(L, { name: name.slice(0, 60) || 'Custom rig', meas: [], spec: 1, on: true, count: 1 });
+  Object.assign(L, { name: name.slice(0, 60) || 'Custom rig', meas: [], spec: '', on: true, count: 1 });
   if (parts.size) L.vram = parts.size;
   if (parts.watts) L.watts = parts.watts;
   if (parts.cents) L.cents = parts.cents;
@@ -3542,7 +3606,7 @@ combo($('locadd'), $('locadds'), text => {
     pick: () => {
       let e = L.meas.find(e => e.model === model);
       if (!e) L.meas.push(e = { model, q: 'auto', bits: +L.bits || 4, tps: 0 });
-      if (tps) e.tps = tps;
+      if (tps) { e.tps = tps; delete e.plain; }
       if (q) Object.assign(e, { q, bits: bits ?? e.bits });
       speedRows = [model, ...speedList().filter(m => m !== model)];
       $('locadd').value = '';
@@ -4225,7 +4289,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   rmview: el => { const all = { ...store.get('aa-views') }; delete all[el.dataset.id]; store.set('aa-views', all); drawViews(); return false; },
   locprompt: () => {
     Promise.resolve().then(() => navigator.clipboard.writeText(LOCAL_PROMPT))
-      .then(() => setText($('locaskhint'), 'Copied. Give it to your AI, then paste its answer in the box at the top.'), () => UX.toast('Could not access clipboard'));
+      .then(() => setText($('locaskhint'), 'Copied. Give it to your AI, then paste its answer anywhere on this tab.'), () => UX.toast('Could not access clipboard'));
     return false;
   },
   locreset: () => {  // the rig, not whether it is used
@@ -4299,8 +4363,9 @@ document.addEventListener('input', ({ target: t }) => {
   if (d.meas !== undefined) {  // Filters → Local → Speed on your rig
     const v = +t.value, i = L.meas.findIndex(e => e.model === d.id), e = L.meas[i] ?? { model: d.id, q: 'auto', bits: +L.bits || 4, tps: 0 };
     if (i < 0) { if (!(v > 0)) return; L.meas.push(e); }
-    if (d.meas === 'q') e.q = t.value;
+    if (d.meas === 'q' || d.meas === 'sd') e[d.meas] = t.value;
     else e[d.meas] = v > 0 ? v : d.meas === 'bits' ? e.bits : 0;
+    if (d.meas !== 'bits') delete e.plain;  // it went with the figure that was there
     saveLocal();
     applyPlans();
     drawLocal();
@@ -4336,7 +4401,7 @@ document.addEventListener('input', ({ target: t }) => {
     else if (t.type === 'number') {
       const v = +t.value;
       if (!Number.isFinite(v)) return;
-      L[k] = v;
+      L[k] = k === 'spec' && !(v > 0) ? '' : v;  // an empty Speed × is each model's own
       if (['vram', 'bw'].includes(k)) { L.preset = 'custom'; L.name = `Custom (${L.vram} GB)`; }
     } else L[k] = t.value;
     saveLocal();
