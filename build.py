@@ -1161,7 +1161,9 @@ def update_aa():
     models, releases = array(home, "initialModels"), fetch_releases(home)
     custom_file = ROOT / "custom-models.json"
     custom = custom_file.read_text("utf-8") if custom_file.exists() else "{}"
-    inputs = [models, releases, custom, Path(__file__).read_text("utf-8")]
+    named = re.findall(r"Intelligence Index v(\d+(?:\.\d+)*)", home)  # the version AA's page says its scores are on
+    version = statistics.mode(named) if named else ""
+    inputs = [models, releases, version, custom, Path(__file__).read_text("utf-8")]
     source = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     previous = OUT.read_text("utf-8") if OUT.exists() else ""
     if source in previous and "--force" not in sys.argv:
@@ -1228,7 +1230,7 @@ def update_aa():
     # so the next run does not crawl again.
     stamp = re.match(r'const DATA = \{"updated": "([^"]+)"', previous)
     updated = stamp[1] if stamp and previous.endswith(tail) else f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC"
-    head = json.dumps({"updated": updated, "source": source, "cols": cols,
+    head = json.dumps({"updated": updated, "source": source, "index": version, "cols": cols,
                        "colors": dict(sorted(colors.items()))})
     OUT.write_text(f"const DATA = {head[:-1]},{tail}", encoding="utf-8", newline="\n")
     print(f"wrote {len(rows)} rows, {len(cols)} columns")

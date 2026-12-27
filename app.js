@@ -281,7 +281,7 @@ const NOTES = new Map(Object.entries({
 }));
 // Top Benchmarks: the measures of coding, best known first, and the two indexes that frame them. Each is a key and a name.
 const MEASURES = [
-  ['ii', 'AA Intelligence Index v5'], ['eci', 'ECI'], [METR, 'METR time horizon'],
+  ['ii', `AA Intelligence Index${DATA.index ? ` v${DATA.index}` : ''}`], ['eci', 'ECI'], [METR, 'METR time horizon'],
   ['fc20', 'FrontierCode 2.0'], ['tb41', 'Terminal-Bench 4.1'], ['p:bh-scale-swe-bench-pro-v2-full', 'SWE-Bench Pro V2'],
   ['p:swe-atlas-v1-1', 'SWE Atlas v1.1'], ['p:frontierswe-v2', 'FrontierSWE v2'], ['p:cursorbench', 'CursorBench v4.1'],
   ['p:ramp-swebench-v2-bash', 'Ramp SWE-Bench v2'], ['p:bughunt', 'Bug Hunt Bench'], ['p:arena-webdev', 'Arena WebDev'],
