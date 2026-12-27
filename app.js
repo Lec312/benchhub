@@ -281,7 +281,7 @@ const NOTES = new Map(Object.entries({
 }));
 // Top Benchmarks: the measures of coding, best known first, and the two indexes that frame them. Each is a key and a name.
 const MEASURES = [
-  ['ii', `AA Intelligence Index${DATA.index ? ` v${DATA.index}` : ''}`], ['eci', 'ECI'], [METR, 'METR time horizon'],
+  ['ii', `AA Intelligence${DATA.index ? ` v${DATA.index}` : ''}`], ['eci', 'ECI'], [METR, 'METR time horizon'],
   ['fc20', 'FrontierCode 2.0'], ['tb41', 'Terminal-Bench 4.1'], ['p:bh-scale-swe-bench-pro-v2-full', 'SWE-Bench Pro V2'],
   ['p:swe-atlas-v1-1', 'SWE Atlas v1.1'], ['p:frontierswe-v2', 'FrontierSWE v2'], ['p:cursorbench', 'CursorBench v4.1'],
   ['p:ramp-swebench-v2-bash', 'Ramp SWE-Bench v2'], ['p:bughunt', 'Bug Hunt Bench'], ['p:arena-webdev', 'Arena WebDev'],
@@ -2964,8 +2964,27 @@ function faceOff(a, b, topic) {
   return out.sort((x, y) => Math.abs(y.lead) - Math.abs(x.lead));
 }
 function gapText(c, d) { return c.f === '%' ? (d * 100).toFixed(1) + ' pts' : FMT[c.f](d); }
+// A benchmark's name typed in the box finds the benchmark and leaves the models alone; filtering the models by the same words is one of the
+// choices under it. Words that name more models than benchmarks ("opus") filter the models as they are typed. Each word must start a word of the name.
+function seek(text) {
+  const words = wordsOf(text), flat = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!words.length || text.includes(',')) return null;
+  const whole = flat(text), top = MEASURES.map(([k]) => k), at = c => top.indexOf(c.k) + 1 || 99;
+  const hits = listed.filter(c => c.f !== 't' && !ownRun.test(c.k) && !c.k.endsWith('.$s')).filter(c => {
+    const own = c.l.toLowerCase().split(/[^a-z0-9.]+/);
+    return words.every(w => own.some(o => o.startsWith(w))) || whole.length > 2 && flat(c.l).startsWith(whole);
+  }).sort((a, b) => !!a.legacy - !!b.legacy || at(a) - at(b) || !!a.sub - !!b.sub);
+  if (!hits.length) return null;
+  const named = new Set([...rows, ...ecis].filter(r => words.every(w => `${r.name} ${r.creator} ${r.plan ?? ''}`.toLowerCase().includes(w))).map(r => r.model));
+  return named.size > hits.length ? null : { seek: text.trim(), hits, named: named.size };
+}
 function drawAnswer() {
   const q = asked, box = $('answer');
+  if (q.seek) {
+    return put(box, `<div class="askhead"><b>Benchmarks and metrics</b></div><div class="asklist">`
+      + q.hits.slice(0, 12).map(c => `<button class="b askrow" data-act="seekbench" data-id="${esc(c.k)}" title="Chart it"><span>${esc(c.l)}</span><small>${esc(section(c))}</small><small class="num">${tallies.get(poolOf(c.k)).get(c.k) ?? ''}</small></button>`).join('') + '</div>'
+      + (q.named ? button('seekfilter', q.seek, `Show only the ${q.named} model${q.named > 1 ? 's' : ''} named “${esc(q.seek)}”`, ' title="Filter the models by these words instead"') : ''));
+  }
   if (q.hint) {
     const [one, two] = labs.slice(0, 2).map(([, theirs]) => theirs[0][1][0].family), say = [`Where does ${two} beat ${one}?`, `${one} vs ${two} in coding`];
     return put(box, `<div class="askhead"><b>${q.unknown ? `No model called “${esc(q.unknown)}”` : q.same ? `Both names are ${esc(models.get(q.same)[0].family)}` : 'Ask where one model beats another'}</b></div>`
@@ -2993,8 +3012,8 @@ function drawAnswer() {
 }
 const hideAnswer = () => { if ($('answer').matches(':popover-open')) $('answer').hidePopover(); };
 function ask(text) {  // true if the text is a question, which is then answered instead of filtering
-  const next = question(text);
-  if (!next || !asked || next.a !== asked.a || next.b !== asked.b || next.topic !== asked.topic || next.hint) asked = next;
+  const next = question(text) ?? seek(text);
+  if (!next || next.seek || !asked || next.a !== asked.a || next.b !== asked.b || next.topic !== asked.topic || next.hint) asked = next;
   if (!asked && text.trim()) { hideAnswer(); return false; }
   const whole = !!asked;
   asked ??= { hint: true };
@@ -4184,6 +4203,15 @@ const ACTIONS = {  // returning false means nothing changed yet
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
   bars3: el => { S.bars3 = S.bars3 === el.dataset.id ? '' : el.dataset.id; },
   ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ''; ask(el.dataset.id); },
+  seekbench: el => {  // on the horizontal metric in use where the benchmark has enough of it, else over time
+    const k = el.dataset.id, enough = x => x !== k && poolOf(x, k).filter(r => Number.isFinite(number(r, x)) && Number.isFinite(number(r, k))).length >= SPARSE;
+    Object.assign(S, { q: '', y: k, x: [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
+    asked = null;
+    $('q').value = '';
+    $('q').blur();
+    hideAnswer();
+  },
+  seekfilter: el => { asked = null; S.q = el.dataset.id; hideAnswer(); },
   askside: el => { asked.side = +el.dataset.id; drawAnswer(); return false; },
   askbench: el => {  // the benchmark large, with the two pinned, so the chart itself says the gap
     const k = el.dataset.id, slugs = [el.dataset.a, el.dataset.b], pool = poolOf(k), two = pool.filter(r => slugs.includes(r.slug));
