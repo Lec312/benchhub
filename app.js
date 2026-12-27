@@ -304,8 +304,7 @@ for (const c of scores) {
 // A chart of the grid is [across, up, what to call it, its name, what to know about it]; with no `across` it is
 // charted against what you pick (Sub $ at first). A row with no `up` is a heading.
 const known = list => list.filter(([x, y]) => !y || COL.has(y) && (!x || COL.has(x)));
-// The time horizon is charted over time here too: few of the models it is known for have a price (28 of 195 on a plan, 116 over time).
-const TOP = known(MEASURES.map(([k, name]) => [k === METR ? 'released' : '', k, k === METR ? 'over time' : undefined, name, NOTES.get(k)]));
+const TOP = known(MEASURES.map(([k, name]) => ['', k, undefined, name, NOTES.get(k)]));
 // Timeline: the same measures over release date, so what each new model moved can be seen, and ECI's own views.
 const over = ([y, name, about]) => ['released', y, 'over time', name, about];
 const TIMELINE = known([
@@ -328,6 +327,7 @@ const found = (c, words) => {
 
 const DEFAULT = {
   view: 'graphs', q: '', open: '', reasoning: '1', efforts: false, priced: false, mine: false, pinnedOnly: false,
+  recent: false,  // only the models released in the last six months (with `latest`, the newest of each line among them)
   latest: true,  // keep only the newest version of each model line (e.g. Fable 5.2 hides 5.1, while GPT-6 Luna stays if no newer Luna exists)
   retired: true,  // the models Artificial Analysis has retired, which keep their scores; off leaves them out
   apiOnly: false,  // only the models priced at API rates (no plan of their lab near the price chosen); `priced` is the opposite, Sub only; neither is both
@@ -1286,7 +1286,7 @@ function latestOnly(list) {
 let dataVersion = 0;  // bumped each time applyPlans rewrites the rows
 const matched = new Map();  // pool -> { key, [slotKey]: the answer }
 function matches(anyModel = false, pool = rows, keepOlder = false) {  // `anyModel` ignores which models and labs are hidden
-  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.geo, S.latest, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
+  const key = JSON.stringify([dataVersion, S.q, S.open, S.reasoning, S.geo, S.latest, S.recent, S.retired, S.priced, S.apiOnly, S.mine, S.plans, S.tier, S.pinnedOnly, S.pins, S.ranges, S.labs, S.labsOnly, S.hidden]);
   let slot = matched.get(pool);
   if (slot?.key !== key) matched.set(pool, slot = { key });
   const sk = `${anyModel ? 1 : 0}:${keepOlder ? 1 : 0}`;
@@ -1298,7 +1298,7 @@ function findMatches(anyModel, pool, keepOlder = false) {
   const any = S.q.toLowerCase().split(',').map(part => part.split(/\s+/).filter(Boolean)).filter(words => words.length);
   const bounds = Object.entries(S.ranges).flatMap(([k, pair]) =>
     [0, 1].map(side => ({ k, side, x: pair[side] ? bound(pair[side], COL.get(k).f) : null }))).filter(b => b.x !== null);
-  const mine = new Set(Object.values(S.plans));
+  const mine = new Set(Object.values(S.plans)), since = S.recent && !anyModel ? new Date(Date.now() - 183 * 864e5).toISOString().slice(0, 10) : '';
   const found = pool.filter(r => {
     const text = any.length ? searchText.get(r) ?? searchText.set(r, `${r.name} ${r.creator} ${r.plan ?? ''}`.toLowerCase()).get(r) : '';
     return (!any.length || any.some(words => words.every(w => text.includes(w))))
@@ -1306,6 +1306,7 @@ function findMatches(anyModel, pool, keepOlder = false) {
       && (!S.geo.length || S.geo.includes(geoOf(r)))
       && (!S.reasoning || r.reasoning === undefined || r.reasoning === (S.reasoning === '1'))  // Epoch does not say
       && (S.retired || !r.old)
+      && (!since || r.released >= since || S.pins.includes(r.slug))
       && (anyModel || modelShown(r.model))
       && (!S.priced || r.plan !== undefined)
       && (!S.apiOnly || atApiRate(r))
@@ -1348,7 +1349,7 @@ const number = (r, k) => reader(k)(r);
 // Each part of a render reads only some of the state, so it is worked again only when that has changed. Its signature
 // is the part of S it can depend on, written out; S is changed in place in places, so a signature is the safe way to know.
 const read = keys => JSON.stringify(keys.map(k => S[k]));
-const FILTERS = ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
+const FILTERS = ['q', 'open', 'reasoning', 'geo', 'latest', 'recent', 'retired', 'priced', 'apiOnly', 'mine', 'plans', 'tier', 'pinnedOnly', 'pins', 'ranges', 'labs', 'labsOnly', 'hidden'];
 const STAGE = [...FILTERS, 'compare', 'efforts', 'lines', 'view'];  // what decides the rows each chart is drawn from
 const SHOWN = ['xscale', 'yscale', 'thscale', 'trim', 'frontier', 'labels', 'lines'];  // with the zoom, the rest of what the large chart reads
 const LOCAL_SPEED_TWIN = { speed: 'local_tps', sub_tps: 'local_tps', speed_max: 'local_tps', time: 'local_time' };  // speed/time axes overlay Local alongside API/Sub when Local is on (cost axes swap directly)
@@ -4206,7 +4207,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ''; ask(el.dataset.id); },
   seekbench: el => {  // on the horizontal metric in use where the benchmark has enough of it, else over time
     const k = el.dataset.id, enough = x => x !== k && poolOf(x, k).filter(r => Number.isFinite(number(r, x)) && Number.isFinite(number(r, k))).length >= SPARSE;
-    Object.assign(S, { q: '', y: k, x: COL.get(k).expo ? 'released' : [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
+    Object.assign(S, { q: '', y: k, x: [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
     asked = null;
     $('q').value = '';
     $('q').blur();
@@ -4220,7 +4221,7 @@ const ACTIONS = {  // returning false means nothing changed yet
     for (const m of [asked.a, asked.b]) if (!modelShown(m)) setModel(m, true);
     Object.assign(S, { y: k, x: [S.x, DEFAULT.bx, 'released'].find(both) ?? S.x, pins: slugs, compare: {}, bars: false, vert: false, view: 'graphs', expanded: false, zoom: null });
     const shown = new Set(matches(false, pool).map(r => r.slug));
-    if (S.latest && !slugs.every(s => shown.has(s))) S.latest = false;  // an older version was asked about
+    if ((S.latest || S.recent) && !slugs.every(s => shown.has(s))) S.latest = S.recent = false;  // an older version was asked about
     if (innerWidth <= 700) hideAnswer();
   },
   tunerig: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
@@ -4261,7 +4262,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   },
   toggle: el => { S[el.dataset.id] = !S[el.dataset.id]; },
   effort: el => { Object.assign(S, el.dataset.id === 'best' ? { lines: false, efforts: false } : { lines: true }); },  // the best effort of each model, or every effort level
-  versions: el => { S.latest = el.dataset.id === 'latest'; },
+  versions: el => { S.latest = el.dataset.id !== 'all'; S.recent = el.dataset.id === 'recent'; },
   weights: el => { S.open = el.dataset.id; },  // '1' open, '' either, '0' closed
   geo: el => { S.geo = S.geo.includes(el.dataset.id) ? S.geo.filter(g => g !== el.dataset.id) : [...S.geo, el.dataset.id]; },
   topn: el => { S.topN = Number(el.dataset.id); },
@@ -4339,7 +4340,7 @@ const ACTIONS = {  // returning false means nothing changed yet
   tier: el => { const tier = +el.dataset.id; if (S.tier === tier) return false; S.tier = tier; S.plans = {}; applyPlans(false); },  // a price puts every lab on its plan near it, over any pick of its own
   nexttier: () => { S.tier = nextTier(); S.plans = {}; applyPlans(false); },  // the button on the page: Top, $20, $100, $200, and round again
   rmrange: el => { delete S.ranges[el.dataset.id]; },
-  reset: () => { for (const k of ['q', 'open', 'reasoning', 'geo', 'latest', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
+  reset: () => { for (const k of ['q', 'open', 'reasoning', 'geo', 'latest', 'recent', 'retired', 'efforts', 'priced', 'apiOnly', 'mine', 'pinnedOnly', 'labs', 'labsOnly', 'hidden', 'ranges']) S[k] = structuredClone(DEFAULT[k]); },
   fresh: () => { S = clean(Object.fromEntries(PLACE.map(k => [k, S[k]]))); applyPlans(); },  // every setting back to its default, on the chart being looked at
   resetall: () => { S = clean(null); applyPlans(); },
   csv: () => (downloadCsv(), UX.toast('Downloaded aa-models.csv'), false),
@@ -4561,7 +4562,7 @@ let menuKey = '';
 function syncHud() {
   const best = !S.lines && !S.efforts, graphs = S.view !== 'table', bars = S.bars && S.vert;
   for (const el of document.querySelectorAll('#effseg .b')) setAttr(el, 'aria-pressed', (el.dataset.id === 'best') === best);
-  for (const el of document.querySelectorAll('#verseg .b')) setAttr(el, 'aria-pressed', (el.dataset.id === 'latest') === S.latest);
+  for (const el of document.querySelectorAll('#verseg .b')) setAttr(el, 'aria-pressed', el.dataset.id === (S.recent ? 'recent' : S.latest ? 'latest' : 'all'));
   for (const el of document.querySelectorAll('#wgtseg .b')) setAttr(el, 'aria-pressed', el.dataset.id === S.open);
   for (const el of document.querySelectorAll('#geoseg .b')) setAttr(el, 'aria-pressed', S.geo.includes(el.dataset.id));
   for (const el of document.querySelectorAll('#topnseg .b')) setAttr(el, 'aria-pressed', Number(el.dataset.id) === S.topN);
@@ -4602,7 +4603,7 @@ function syncMore() {
 // What says where you are on the page rather than how it is set: Reset keeps these, and shows only when something else is not at its default.
 const PLACE = ['x', 'y', 'tab', 'pins', 'view', 'expanded', 'split'], ASIDE = new Set([...PLACE, 'zoom', 'find', 'fam', 'bx', 'ebx', 'sort', 'dir', 'cols', 'tx', 'ty']);
 function syncMenu(chosen) {
-  const key = read(['labels', 'trim', 'frontier', 'lines', 'efforts', 'open', 'retired', 'geo', 'topN', 'latest', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
+  const key = read(['labels', 'trim', 'frontier', 'lines', 'efforts', 'open', 'retired', 'geo', 'topN', 'latest', 'recent', 'own', 'splits', 'allBench', 'bars', 'vert', 'priceBars', 'bars3', 'view', 'expanded', 'bx', 'x', 'xscale', 'tier', 'priced', 'apiOnly']) + chosen + L.on + L.name + written.get($('subbar'));
   if (key === menuKey) return;
   menuKey = key;
   // the price button says what every price on the page is
@@ -4645,7 +4646,7 @@ function render(step = false, fromLive = false) {
   showSplit();
   prepareStage();
   const list = stage.get(current()).list;  // comparing shows every effort of the chosen models, within the filters
-  const active = ['open', 'reasoning', 'latest', 'retired', 'priced', 'apiOnly', 'mine'].filter(k => S[k] !== DEFAULT[k]).length + !!(S.labs.length || S.labsOnly || S.hidden.length)
+  const active = ['open', 'reasoning', 'latest', 'recent', 'retired', 'priced', 'apiOnly', 'mine'].filter(k => S[k] !== DEFAULT[k]).length + !!(S.labs.length || S.labsOnly || S.hidden.length)
     + Object.values(S.ranges).filter(pair => pair.some(Boolean)).length;
   setText($('filters'), active ? `Filters ${active}` : 'Filters');
   put($('pinchip'), S.pins.length ? `<button class="b" data-act="pinnedOnly" aria-pressed="${S.pinnedOnly}" title="Show only pinned models">Pinned ${S.pins.length}</button><button class="b" data-act="unpin" aria-label="Unpin all">×</button>` : '');
