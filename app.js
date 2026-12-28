@@ -320,9 +320,44 @@ const publisher = url => { try { return new URL(url).hostname.replace(/^www\./, 
 const sources = new Map();
 const source = c => sources.get(c.k) ?? sources.set(c.k, c.k.startsWith('p:') || c.epoch ? publisher(c.url) : c.tab || INDEXES.includes(c.k) ? 'AA' : '').get(c.k);
 const wordsOf = text => text.toLowerCase().split(/\s+/).filter(Boolean);
+// What people call a category or a kind of metric, besides its own name. Every search of benchmarks and metrics knows these.
+const TOPIC_WORDS = {
+  Indexes: 'index indexes indices overall general intelligence',
+  Security: 'cyber cybersecurity security hacking hack infosec pentest pentesting vulnerability vulnerabilities exploit exploits ctf',
+  Coding: 'coding code coder programming software development developer engineering',
+  Agents: 'agents agent agentic tools',
+  Math: 'math maths mathematics',
+  Science: 'science scientific physics biology chemistry',
+  Reasoning: 'reasoning logic puzzle puzzles',
+  Knowledge: 'knowledge facts factual trivia hallucination hallucinations',
+  'Long context': 'long context memory',
+  'Professional work': 'professional work office business finance financial legal law medical medicine health tax',
+  'Vision & audio': 'vision visual image images multimodal audio video',
+  Games: 'games game gaming',
+  Creative: 'creative creativity writing design story',
+  'Behavior & preference': 'behavior behaviour preference personality style',
+};
+for (const t in TOPIC_WORDS) TOPIC_WORDS[t] = TOPIC_WORDS[t].split(' ');
+const NARROW = new Set('physics biology chemistry finance financial legal law medical medicine health tax hallucination hallucinations puzzle puzzles story'.split(' '));  // a part of its category: its own benchmarks where some are named for it
+const PRICES = ['sub_cost', 'cost', 'price_in', 'price_out', 'local_cost', 'local_price', 'sub_x'], SPEEDS_ = ['speed', 'speed_max', 'sub_tps', 'local_tps', 'ttft', 'time'];
+const METRIC_WORDS = { price: PRICES, prices: PRICES, pricing: PRICES, cost: PRICES, costs: PRICES, cheap: PRICES, cheapest: PRICES, value: ['sub_x', 'sub_cost', 'cost'],
+  speed: SPEEDS_, speeds: SPEEDS_, fast: SPEEDS_, fastest: SPEEDS_, tps: SPEEDS_, latency: ['ttft', 'time'], size: ['params', 'ctx'], parameters: ['params'] };
+const categoryMemo = new Map();
+function categoriesOf(word) {  // the categories a word, or the start of one, stands for
+  let set = categoryMemo.get(word);
+  if (!set) categoryMemo.set(word, set = new Set(Object.keys(TOPIC_WORDS).filter(t => TOPIC_WORDS[t].some(w => w === word || word.length > 2 && w.startsWith(word)))));
+  return set;
+}
+const INDEX_OF = { eci_cyber: 'Security', eci_math: 'Math', eci_sw: 'Coding' };  // the indexes that are about one category
+const labelWords = new Map();
+const isNamed = (c, word) => (labelWords.get(c) ?? labelWords.set(c, c.l.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean)).get(c)).some(own => own.startsWith(word));
+const narrowed = new Map();
+const isNarrow = word => narrowed.get(word) ?? narrowed.set(word, NARROW.has(word) && scores.some(c => !c.legacy && isNamed(c, word))).get(word);
+const isAbout = (c, word) => isNamed(c, word) || source(c).toLowerCase().startsWith(word) && word.length > 1 || !!METRIC_WORDS[word]?.includes(c.k)
+  || !isNarrow(word) && (categoriesOf(word).has(INDEXES.includes(c.k) ? 'Indexes' : c.tab) || categoriesOf(word).has(INDEX_OF[c.k]));
 const found = (c, words) => {
   const text = `${c.l} ${section(c)} ${familyName.get(c.fam) ?? ''} ${source(c)}`.toLowerCase();
-  return words.every(w => text.includes(w));
+  return words.every(w => text.includes(w) || isAbout(c, w));
 };
 
 const DEFAULT = {
@@ -2901,41 +2936,159 @@ function drawCompare() {
 $('mfind').addEventListener('input', drawCompare);
 $('mfind').addEventListener('keydown', e => { if (e.key === 'Enter') $('families').querySelector('button:enabled')?.click(); });
 
-// ---- asking the search box: "where does Neon beat Opus 5.6" ----
-// Words for a win or a loss between two names make the text a question instead of a filter; the answer opens under the box. "in coding" at the
-// end (or "which coding benchmarks does ...") keeps one category, or the benchmarks with those words in their names.
-const ASKS = /^(?:where|what|which|how|does|is)\s/i;
+// ---- the search box: one box for models, benchmarks, topics and questions ----
+// interpret() reads the text as one of these, and drawAnswer() draws it under the box:
+//   card    a model and a topic, in any order: "cyber glimmer", "how does Glimmer do on terminal bench"
+//   model   a model alone, which also filters the charts as it is typed: "glimmer"
+//   topic   benchmarks by category or by name, each with its leader: "cyber", "best open models for coding", "swe-bench"
+//   duel    two models: "where does Neon beat Opus 5.6", "neon vs opus in coding"
+//   filter  what only filters: commas ("claude max, gpt"), plan names, effort levels
+//   none    nothing fits, which is said, and leaves the charts as they are
+// Each has `q`, the filter it puts on the charts ('' for none).
 const LOSES = /\s+(?:loses?|losing) to\s+|\s+(?:trails?|(?:is |falls? )?behind|(?:is |does |do )?worse(?: at)? than)\s+/i;
-const BEATS = /\s*>\s*|\s+(?:vs\.?|versus|beats?|beating|outperforms?|leads|wins? (?:over|against)|(?:is |does |do )?(?:better|stronger)(?: at)? than|(?:is )?ahead of)\s+/i;
+const BEATS = /\s*>\s*|\s+(?:vs\.?|versus|compared? (?:to|with|against)|compares (?:to|with|against)|beats?|beating|outperforms?|leads|wins? (?:over|against)|(?:is |does |do )?(?:better|stronger)(?: at)? than|(?:is )?ahead of)\s+/i;
 const FILLER = /^(?:(?:where|what|which|how|show|me|in|on|the|benchmarks?|evals?|areas?|tests?|does|do|is|are|can)(?:\s+|$))+/i;
-let asked = null;  // the question being answered: { a, b, side, rows ... }, { hint } before it is whole, or null when the box is a plain search
-const nameWords = text => text.toLowerCase().replace(/([a-z])(\d)/g, '$1 $2').split(/[\s-]+/).filter(Boolean);
+const NOISE = new Set(('a an and the my me i we our it its this that is are was be does do did can could should will how what whats which where who when why show find see list compare give tell get '
+  + 'in on at for of to by with about from good well better best top leading strongest great perform performs performance performing doing score scores scored result results rank ranks ranking rankings '
+  + 'benchmark benchmarks bench eval evals evaluation evaluations test tests area areas model models llm llms ai vs versus').split(' '));
+const OPENS = new Set(['open', 'local', 'opensource', 'openweight', 'openweights', 'weights', 'weight', 'source', 'selfhosted', 'offline', 'oss']);
+let asked = null;  // what the box is showing, or null when it is empty or only filters
+let cursor = -1;   // the row the arrow keys are on
+let picked = null; // { text, model }: a model chosen by a click, where its name alone would mean a newer one
+const nameWords = text => text.toLowerCase().replace(/[()[\]"'“”‘’&,:;?!/·|]+/g, ' ').replace(/([a-z])(\d)/g, '$1 $2').split(/[\s-]+/).map(w => w.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+const flat = text => text.toLowerCase().replace(/[^a-z0-9]/g, '');
 const nameIndex = [...models].map(([model, list]) => ({ model, old: !!list[0].old || !!list[0].only, words: nameWords(`${list[0].family} ${list[0].creator}`) }));
-function modelNamed(text) {  // the current model that fits the words best; of equals, the strongest
-  const words = nameWords(text);
+function modelsNamed(words) {  // the models whose name has a word starting with each of these: the best fit first, then current ones, then the strongest
+  if (!words.length || words.some(w => w.length < 2 && !/\d/.test(w))) return [];
+  return nameIndex.filter(m => words.every(w => m.words.some(own => own.startsWith(w))))
+    .map(m => ({ m, fit: 2 * words.filter(w => m.words.includes(w)).length + !m.old })).sort((a, b) => b.fit - a.fit).map(x => x.m.model);
+}
+const modelNamed = text => modelsNamed(nameWords(text))[0] ?? null;
+
+// The benchmarks some words are about. Each word must start a word of the benchmark's name, or be one people use for its category, or name its source.
+const topicMemo = new Map();
+const isIndex = c => INDEXES.includes(c.k) || / index\b/i.test(c.l);  // what sums a topic up comes before its parts
+const shortName = c => c.l.replace(/ · (ECI|cyber) input$/, '');
+function hitsOf(words) {
+  const key = words.join(' ');
+  let hits = topicMemo.get(key);
+  if (!hits) {
+    const whole = flat(key), top = MEASURES.map(([k]) => k), at = c => top.indexOf(c.k) + 1 || 99;
+    hits = !words.length || words.some(w => w.length < 2 && !/\d/.test(w)) ? [] : listed.filter(c => c.f !== 't' && !ownRun.test(c.k)
+      && (words.every(w => isAbout(c, w)) || whole.length > 2 && flat(c.l).startsWith(whole)))
+      .sort((a, b) => !!a.legacy - !!b.legacy || !!a.sub - !!b.sub || isIndex(b) - isIndex(a) || at(a) - at(b) || (coverage.get(b.k) ?? 0) - (coverage.get(a.k) ?? 0));
+    if (topicMemo.size > 300) topicMemo.clear();
+    topicMemo.set(key, hits);
+  }
+  return hits;
+}
+const plainTopic = w => Object.values(TOPIC_WORDS).some(list => list.includes(w)) || Object.hasOwn(METRIC_WORDS, w);  // said in full
+const categoryOf = words => { const sets = words.map(categoriesOf); return tabs.find(t => sets.every(s => s.has(t))) ?? ''; };
+const topicName = words => categoryOf(words) || words.join(' ');
+
+const typedText = new Map();
+const plainly = text => {  // the models a filter by this text would keep
+  const words = wordsOf(text);
+  return new Set([...rows, ...ecis].filter(r => {
+    let own = typedText.get(r);
+    if (own === undefined) typedText.set(r, own = `${r.name} ${r.creator} `.toLowerCase());
+    return words.every(w => own.includes(w) || r.plan?.toLowerCase().includes(w));
+  }).map(r => r.model));
+};
+function sense(words, raw) {
+  if (!words.length) return null;
+  const joined = words.join(' '), hits = hitsOf(words);
+  let q = raw, named = plainly(raw);
+  if (!named.size) named = plainly(q = joined);
+  // words that name more models than benchmarks ("opus") are models, unless they are a topic outright ("cyber")
+  if (hits.length && (words.some(plainTopic) || named.size <= hits.filter(c => words.every(w => isNamed(c, w)) || flat(c.l).startsWith(flat(joined))).length)) return { kind: 'topic', words, hits, named: named.size, text: q, q: '' };
+  if (named.size) {
+    const fits = modelsNamed(words);
+    return fits.length ? { kind: 'model', words, model: fits[0], others: fits.slice(1), q } : { kind: 'filter', q };
+  }
   let best = null, most = -1;
-  if (words.length) for (const m of nameIndex) {
-    if (!words.every(w => m.words.some(own => own.startsWith(w)))) continue;
-    const score = 2 * words.filter(w => m.words.includes(w)).length + !m.old;
-    if (score > most) [best, most] = [m.model, score];
+  for (let n = words.length - 1; n > 0; n--) for (let i = 0; i + n <= words.length; i++) {  // some run of the words is the model, the rest the topic
+    const [model, ...others] = modelsNamed(words.slice(i, i + n)), about = [...words.slice(0, i), ...words.slice(i + n)];
+    const found = model && hitsOf(about);
+    if (!found?.length) continue;
+    const own = nameIndex.find(m => m.model === model).words;
+    const fit = words.slice(i, i + n).filter(w => own.includes(w)).length + about.filter(w => plainTopic(w) || nameWords(found[0].l).includes(w)).length;
+    if (fit > most) [best, most] = [{ kind: 'card', model, others, words: about, name: words.slice(i, i + n), hits: found, q: '' }, fit];
   }
   return best;
 }
-function question(text) {
-  const t = text.trim().replace(/[?!.\s]+$/, '').replace(/\s+(?:in|on|at|for)$/i, ''), lost = LOSES.exec(t), hit = lost ?? BEATS.exec(t);
-  if (!hit) return ASKS.test(text) ? { hint: true } : null;
+let vocabulary = null;
+function respell(word) {  // a word nothing here starts with becomes the nearest one that something does: one slip in a short word, two in a long one
+  vocabulary ??= [...new Set([...nameIndex.flatMap(m => m.words), ...Object.values(TOPIC_WORDS).flat(), ...Object.keys(METRIC_WORDS), ...listed.flatMap(c => nameWords(c.l)), ...NOISE])].filter(w => !/\d/.test(w));
+  if (word.length < 4 || /\d/.test(word) || vocabulary.some(w => w.startsWith(word))) return word;
+  const most = word.length < 7 ? 1 : 2;
+  let best = word, least = most + 1;
+  for (const w of vocabulary) {
+    if (w.length < 4 || Math.abs(w.length - word.length) > most) continue;
+    let two = [], one = Array.from({ length: w.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= word.length; i++) {
+      const now = [i];
+      for (let j = 1; j <= w.length; j++) {
+        now[j] = Math.min(one[j] + 1, now[j - 1] + 1, one[j - 1] + (word[i - 1] !== w[j - 1]));
+        if (i > 1 && j > 1 && word[i - 1] === w[j - 2] && word[i - 2] === w[j - 1]) now[j] = Math.min(now[j], two[j - 2] + 1);  // two letters swapped
+      }
+      [two, one] = [one, now];
+    }
+    const off = one[w.length] + (w[0] !== word[0]) * 0.5;
+    if (off < least) [best, least] = [w, off];
+  }
+  return best;
+}
+function interpret(text) {
+  const raw = text.trim();
+  if (!raw) return { kind: 'home', q: '' };
+  if (raw.includes(',')) return { kind: 'filter', q: text };
+  const two = duel(raw);
+  if (two) return two;
+  const all = nameWords(raw).filter(w => w !== 'vs' && w !== 'versus'), quiet = all.filter(w => !NOISE.has(w)), closed = quiet.filter(w => !OPENS.has(w));
+  if (!all.length) return { kind: 'none', text: raw, q: '' };
+  if (closed.length < quiet.length) {  // "best open models for cyber": the leaders among open weights
+    const open = sense(closed.length ? closed : ['indexes'], closed.join(' '));
+    if (open?.kind === 'topic') return { ...open, open: true };
+  }
+  if (plainly(raw).size) return sense(all, raw) ?? { kind: 'filter', q: text };
+  if (!quiet.length && all.some(w => ['best', 'top', 'leading', 'strongest'].includes(w))) return sense(['indexes'], 'indexes');
+  for (const words of [all, quiet, closed]) { const got = sense(words, words.join(' ')); if (got) return got; }
+  const spelt = all.map(respell), fixed = spelt.filter(w => !NOISE.has(w));
+  if (spelt.join() !== all.join()) for (const words of [fixed, fixed.filter(w => !OPENS.has(w))]) {
+    const got = sense(words, words.join(' '));
+    if (got) return { ...got, fixed: words.join(' ') };
+  }
+  for (let i = fixed.length - 1; i >= 0 && fixed.length > 1; i--) {  // one word too many: answer the rest, and say so (unless it is still being typed)
+    const rest = fixed.filter((_, j) => j !== i), got = sense(rest, rest.join(' '));
+    if (got) return { ...got, lost: i === fixed.length - 1 && fixed[i].length < 3 ? '' : fixed[i] };
+  }
+  return { kind: 'none', text: raw, q: '' };
+}
+function duel(text) {
+  const t = text.replace(/[?!.\s]+$/, '').replace(/\s+(?:in|on|at|for)$/i, ''), lost = LOSES.exec(t), hit = lost ?? BEATS.exec(t);
+  if (!hit) return null;
   let left = t.slice(0, hit.index), right = t.slice(hit.index + hit[0].length), topic = '';
   const about = /^(.+?)\s+(?:in|on|at|for)\s+(.+)$/i.exec(right), first = /^(.*)\b(?:does|do|is|are|can)\s+(.+)$/i.exec(left);
   if (about) [, right, topic] = about;
-  if (first) { left = first[2]; topic ||= first[1].replace(FILLER, '').replace(/\b(?:benchmarks?|evals?|tests?|areas?)\b/gi, '').trim(); }
+  if (first) { left = first[2]; topic ||= first[1].replace(FILLER, '').trim(); }
   left = left.replace(FILLER, '').trim();
-  if (!left || !right) return { hint: true };
-  const a = modelNamed(left), b = modelNamed(right);
-  return !a || !b ? { hint: true, unknown: a ? right : left } : a === b ? { hint: true, same: a } : { a, b, topic: topic.toLowerCase(), side: lost ? 1 : 0 };
+  const whole = { kind: 'none', duel: true, text, q: '' };
+  if (!left || !right) return whole;
+  const side = name => {  // a model, perhaps with the topic beside it and no "in" between them: "glimmer vs opus cyber"
+    const words = nameWords(name).map(respell), model = modelsNamed(words)[0];
+    if (model) return model;
+    const both = sense(words, words.join(' '));
+    if (both?.kind !== 'card') return null;
+    topic ||= both.words.join(' ');
+    return both.model;
+  };
+  const a = side(left), b = side(right);
+  const words = nameWords(topic).filter(w => !NOISE.has(w)).map(respell);
+  return !a || !b ? { ...whole, unknown: a ? right : left } : a === b ? { ...whole, same: a } : { kind: 'duel', a, b, words, side: lost ? 1 : 0, neutral: !lost && /vs|versus|compare/i.test(hit[0]), q: '' };
 }
 // Every current benchmark both have a score on, each model at its best published one whatever the effort (sources test different levels, so one
 // level would miss a quarter of them), the widest lead first: a lead is measured in that benchmark's own spread, since points and Elo do not compare.
-const epochRow = new Map(ecis.map(r => [r.model, r]));
 const spreads = new Map();
 function spreadOf(k) {  // the standard deviation of a benchmark's scores, worked out once
   let spread = spreads.get(k);
@@ -2947,96 +3100,213 @@ function spreadOf(k) {  // the standard deviation of a benchmark's scores, worke
   }
   return spread;
 }
-function faceOff(a, b, topic) {
-  const best = (model, c) => {
-    let top;
-    for (const r of [...models.get(model), epochRow.get(model)]) if (r && Number.isFinite(r[c.k]) && (!top || (c.low ? r[c.k] < top[c.k] : r[c.k] > top[c.k]))) top = r;
-    return top;
-  };
-  const words = wordsOf(topic), all = [...INDEXES.map(k => COL.get(k)), ...scores.filter(c => !c.sub && !c.legacy && c.tab !== 'Serving & cost')];
-  const tab = topic && tabs.find(t => t.toLowerCase().startsWith(topic));
-  const out = [];
-  for (const c of all) {
-    if (tab ? section(c) !== tab && !(tab === 'Indexes' && INDEXES.includes(c.k)) : !words.every(w => `${c.l} ${section(c)}`.toLowerCase().includes(w))) continue;
-    const ra = best(a, c), rb = best(b, c);
+const CHARTED = [...INDEXES.map(k => COL.get(k)), ...scores.filter(c => !c.sub && !c.legacy && c.tab !== 'Serving & cost')];
+function faceOff(a, b, words) {
+  const wanted = words.length ? new Set(hitsOf(words)) : null, out = [];
+  for (const c of CHARTED) {
+    if (wanted && !wanted.has(c)) continue;
+    const { best } = standing(c.k), ra = best.get(a), rb = best.get(b);
     if (!ra || !rb) continue;
-    const va = ra[c.k], vb = rb[c.k], spread = spreadOf(c.k);
-    out.push({ c, ra, rb, lead: show(ra, c.k) === show(rb, c.k) ? 0 : (va - vb) * (c.low ? -1 : 1) / spread });
+    out.push({ c, ra, rb, lead: show(ra, c.k) === show(rb, c.k) ? 0 : (ra[c.k] - rb[c.k]) * (c.low ? -1 : 1) / spreadOf(c.k) });
   }
   return out.sort((x, y) => Math.abs(y.lead) - Math.abs(x.lead));
 }
+// Where every model stands on a metric: each at its best score at any effort, best first. A price or a speed follows the plans, so it is kept for them only.
+const standings = new Map();
+function standing(k) {
+  let s = standings.get(k);
+  if (!s || s.at !== dataVersion && !FIXED.has(k)) {
+    const { low } = COL.get(k), best = new Map();
+    for (const r of poolOf(k)) if (Number.isFinite(r[k])) { const top = best.get(r.model); if (!top || (low ? r[k] < top[k] : r[k] > top[k])) best.set(r.model, r); }
+    standings.set(k, s = { at: dataVersion, best, list: [...best.values()].sort((x, y) => (x[k] - y[k]) * (low ? 1 : -1)) });
+  }
+  return s;
+}
+const NO_RANK = new Set(['params', 'flops', 'out_tokens', 'sub_fee', 'released']);  // more is not better, nor is less
+function placed(model, c) {  // a model's place on a metric, or null without a score
+  const { best, list } = standing(c.k), r = best.get(model);
+  if (!r) return null;
+  const nth = l => l.findIndex(o => o[c.k] === r[c.k]) + 1;  // equal scores share a place
+  const rank = nth(list), open = r.open ? list.filter(o => o.open) : null;
+  return { c, r, rank, of: list.length, ahead: list.length > 1 ? (list.length - rank) / (list.length - 1) : NaN, openRank: open && nth(open), openOf: open?.length, first: list[0] };
+}
 function gapText(c, d) { return c.f === '%' ? (d * 100).toFixed(1) + ' pts' : FMT[c.f](d); }
-// A benchmark's name typed in the box finds the benchmark and leaves the models alone; filtering the models by the same words is one of the
-// choices under it. Words that name more models than benchmarks ("opus") filter the models as they are typed. Each word must start a word of the name.
-function seek(text) {
-  const words = wordsOf(text), flat = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (!words.length || text.includes(',')) return null;
-  const whole = flat(text), top = MEASURES.map(([k]) => k), at = c => top.indexOf(c.k) + 1 || 99;
-  const hits = listed.filter(c => c.f !== 't' && !ownRun.test(c.k) && !c.k.endsWith('.$s')).filter(c => {
-    const own = c.l.toLowerCase().split(/[^a-z0-9.]+/);
-    return words.every(w => own.some(o => o.startsWith(w))) || whole.length > 2 && flat(c.l).startsWith(whole);
-  }).sort((a, b) => !!a.legacy - !!b.legacy || at(a) - at(b) || !!a.sub - !!b.sub);
-  if (!hits.length) return null;
-  const named = new Set([...rows, ...ecis].filter(r => words.every(w => `${r.name} ${r.creator} ${r.plan ?? ''}`.toLowerCase().includes(w))).map(r => r.model));
-  return named.size > hits.length ? null : { seek: text.trim(), hits, named: named.size };
+
+const familyOfModel = model => models.get(model)[0].family;
+const lit = (name, words) => {  // a name with the starts of its words that were typed picked out
+  const typed = words.filter(w => w.length > 1).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return typed.length ? name.split(new RegExp(`((?<![a-z0-9])(?:${typed.join('|')}))`, 'gi')).map((t, i) => i % 2 ? `<mark>${esc(t)}</mark>` : esc(t)).join('') : esc(name);
+};
+const reach = ahead => Number.isFinite(ahead) ? `<span class="reach" style="--at:${Math.round(ahead * 100)}%"></span>` : '<span></span>';
+const askRow = (act, id, html, more = '') => `<button class="b askrow" role="option" aria-selected="false" data-act="${act}" data-id="${esc(id)}"${more}>${html}</button>`;
+const mean = list => list.reduce((s, v) => s + v, 0) / list.length;
+const chips = (list, text) => list.length ? `<div class="askmore"><small>Also</small>${list.slice(0, 4).map(m => button('askmodel', m, esc(familyOfModel(m)), ` data-text="${esc(text(m))}"`)).join('')}</div>` : '';
+const recentAsks = () => { const list = store.get('aa-asks'); return Array.isArray(list) ? list.filter(t => typeof t === 'string').slice(0, 5) : []; };
+function remember() {  // what was searched and then used
+  const text = $('q').value.trim();
+  if (text.length > 1 && text.length < 80) store.set('aa-asks', [text, ...recentAsks().filter(t => t.toLowerCase() !== text.toLowerCase())].slice(0, 5));
+}
+function examples() {
+  const [one, two] = labs.slice(0, 2).map(([, theirs]) => theirs[0][1][0].family);
+  const open = [...models.values()].find(l => l[0].open && !l[0].old && !l[0].only)?.[0].family ?? one;
+  return [[`${open} on cyber`, 'one model on one topic'], ['Best open models for coding', 'who leads each benchmark'], [`${one} vs ${two}`, 'head to head'], ['Terminal-Bench', 'any benchmark or metric']]
+    .map(([t, what]) => askRow('ask', t, `<span>${esc(t)}</span><small>${what}</small>`)).join('');
+}
+const VIEWS = {
+  home() {
+    const last = recentAsks();
+    return (last.length ? `<div class="askhead"><b>Recent</b>${button('forgetasks', '', 'Clear')}</div><div class="asklist" role="listbox">${last.map(t => askRow('ask', t, `<span>${esc(t)}</span>`)).join('')}</div>` : '')
+      + `<div class="askhead"><b>Try</b></div><div class="asklist" role="listbox">${examples()}</div>`;
+  },
+  none(q) {
+    return `<div class="askhead"><b>${q.unknown ? `No model called “${esc(q.unknown)}”` : q.same ? `Both names are ${esc(familyOfModel(q.same))}` : q.duel ? 'Name two models to compare them' : `Nothing found for “${esc(q.text)}”`}</b>`
+      + `${q.duel ? '' : '<small>No model, lab, plan, benchmark or topic fits. The charts are unchanged.</small>'}</div><div class="asklist" role="listbox">${examples()}</div>`;
+  },
+  topic(q) {
+    const tab = categoryOf(q.words), now = q.hits.filter(c => !c.legacy && !c.sub), main = q.all || !now.length ? q.hits : now, rest = q.hits.length - main.length;
+    const lines = main.slice(0, 80).map(c => {
+      const { list } = standing(c.k), top = NO_RANK.has(c.k) ? null : q.open ? list.find(r => r.open) : list[0];
+      return askRow('askbench', c.k, `<span>${lit(shortName(c), q.words)}</span><span class="lead">${top ? `${markIcon(top)}${esc(top.family)}` : ''}</span><span class="num">${top ? `<b>${esc(show(top, c.k))}</b>` : ''}</span>`,
+        `${q.open && top ? ` data-a="${esc(top.slug)}"` : ''} title="${esc(`${c.l} · ${section(c)}${source(c) ? ' · ' + source(c) : ''} · ${list.length} models${c.low ? ' · lower is better' : ''}. Click to chart it`)}"`);
+    }).join('');
+    return `<div class="askhead"><b>${tab ? esc(tab) : `“${esc(q.words.join(' '))}”`}</b><small>${main.length} benchmark${main.length === 1 ? '' : 's'} and metrics, with the best ${q.open ? 'open-weights ' : ''}model on each</small></div>`
+      + `<div class="asklist" role="listbox">${lines}</div>`
+      + `<div class="askmore">${rest ? button('askall', '', `+ ${rest} older or partial`) : ''}${button('askgrid', q.words.join(' '), 'Show all as charts')}`
+      + (q.named ? button('seekfilter', q.text, `Only the ${q.named} model${q.named > 1 ? 's' : ''} named “${esc(q.text)}”`) : '') + '</div>'
+      + '<small class="asknote">Add a model\'s name to see how it does on these.</small>';
+  },
+  card(q) {
+    const topic = topicName(q.words), r = models.get(q.model)[0], now = q.hits.filter(c => !c.legacy && !c.sub), older = q.hits.filter(c => c.legacy || c.sub);
+    const have = now.map(c => placed(q.model, c)).filter(Boolean), extra = older.map(c => placed(q.model, c)).filter(Boolean), shown = q.all || !have.length ? [...have, ...extra] : have;
+    const missing = now.filter(c => !standing(c.k).best.has(q.model)), ranked = have.filter(p => !NO_RANK.has(p.c.k) && Number.isFinite(p.ahead));
+    const lines = shown.map(({ c, r, rank, of, ahead, openRank, openOf, first }) => {
+      const none = NO_RANK.has(c.k), tier = r.tier ? ` (${r.tier})` : '';
+      return askRow('askbench', c.k, `<span>${lit(shortName(c), q.words)}${c.low && !none ? ' <small>lower is better</small>' : ''}</span>${none ? '<span></span>' : reach(ahead)}`
+        + `<span class="num"><b>${esc(show(r, c.k))}</b></span><span class="num rank">${none ? '' : `#${rank} <small>of ${of}</small>`}</span>`,
+        ` data-a="${esc(r.slug)}" title="${esc(`${r.family}${tier} ${show(r, c.k)}${none ? '' : `, #${rank} of ${of} models${openRank ? `, #${openRank} of ${openOf} with open weights` : ''}. Best: ${first.family} ${show(first, c.k)}`}. Click to chart it with this model pinned`)}"`);
+    }).join('');
+    const opens = ranked.filter(p => p.openRank), firsts = opens.filter(p => p.openRank === 1).length, rivals = opens.filter(p => p.openOf > 1),
+      share = list => `${Math.round(mean(list) * 100)}%`, about = ranked.length ? `ahead of ${share(ranked.map(p => p.ahead))} of models${rivals.length ? `, ${share(rivals.map(p => (p.openOf - p.openRank) / (p.openOf - 1)))} of open ones` : ''}` : '';
+    return `<div class="askhead"><b>${markIcon(r)}${esc(r.family)} · ${esc(topic)}</b><small>${shown.length ? [`${shown.length} score${shown.length === 1 ? '' : 's'}`, about, firsts && `best open model on ${firsts}`].filter(Boolean).join(' · ') : 'No scores published yet.'}</small></div>`
+      + (shown.length ? `<div class="asklist wide" role="listbox">${lines}</div>` : '')
+      + (missing.length ? `<small class="asknote"><b>No score on</b> ${missing.slice(0, 6).map(c => esc(shortName(c))).join(', ')}${missing.length > 6 ? ` <span title="${esc(missing.slice(6).map(shortName).join(', '))}">and ${missing.length - 6} more</span>` : ''}</small>` : '')
+      + `<div class="askmore">${shown === have && extra.length ? button('askall', '', `+ ${extra.length} older or partial`) : ''}${button('askmodel', q.model, `All of ${esc(r.family)}`, ` data-text="${esc(r.family)}"`)}${button('ask', q.words.join(' '), `Best on ${esc(topic)}`)}</div>`
+      + chips(q.others, m => `${familyOfModel(m)} ${q.words.join(' ')}`);
+  },
+  model(q) {
+    const r = models.get(q.model)[0], facts = [r.creator, r.open ? 'open weights' : '', r.params ? FMT.b(r.params) : '', r.released].filter(Boolean);
+    const kinds = tabs.filter(t => t !== 'Serving & cost').map(t => {
+      const got = CHARTED.filter(c => (INDEXES.includes(c.k) ? 'Indexes' : c.tab) === t).map(c => placed(q.model, c)).filter(p => p && Number.isFinite(p.ahead));
+      return { t, n: got.length, ahead: got.length ? mean(got.map(p => p.ahead)) : 0 };
+    }).filter(k => k.n).sort((a, b) => b.ahead - a.ahead);
+    const away = S.view === 'graphs' && !models.get(q.model).some(v => Number.isFinite(v[S.y])) && !ecis.some(v => v.model === q.model && Number.isFinite(v[S.y]));
+    return `<div class="askhead"><b>${markIcon(r)}${esc(r.family)}</b><small>${facts.map(esc).join(' · ')}</small></div>`
+      + (away ? `<small class="asknote warn">It has no ${esc(label(S.y))} score, so it is not on the chart behind this.</small>` : '')
+      + (kinds.length ? `<div class="asklist wide" role="listbox">${kinds.map(({ t, n, ahead }) => askRow('askmodel', q.model, `<span>${esc(t)}</span>${reach(ahead)}<span class="num"><small>${n} score${n === 1 ? '' : 's'}</small></span><span class="num rank"><small>ahead of</small> ${Math.round(ahead * 100)}%</span>`,
+        ` data-text="${esc(`${r.family} ${t.toLowerCase()}`)}" title="${esc(`Average share of the other tested models it scores above. Click for each ${t} score`)}"`)).join('')}</div>` : '<small>No benchmark scores yet.</small>')
+      + chips(q.others, familyOfModel)
+      + '<small class="asknote">Enter keeps the charts filtered to this name.</small>';
+  },
+  duel(q) {
+    const all = q.rows ??= faceOff(q.a, q.b, q.words), sides = [all.filter(r => r.lead > 0), all.filter(r => r.lead < 0), all.filter(r => !r.lead)];
+    if (q.neutral && !sides[0].length && sides[1].length) q.side = 1;  // "a vs b" opens on whoever leads something
+    q.neutral = false;
+    const topic = q.words.length ? topicName(q.words) : '';
+    const [A, B] = [q.a, q.b].map(m => models.get(m)[0]), [win, lose] = q.side === 1 ? [B, A] : [A, B], list = sides[q.side];
+    const where = topic ? [] : [...Map.groupBy(list, r => section(r.c))].map(([t, l]) => [t === 'Overview' || t === 'ECI' ? 'Indexes' : t, l.length]).sort((x, y) => y[1] - x[1]).slice(0, 3);
+    const lines = list.map(({ c, ra, rb }) => {
+      const [w, l] = q.side === 1 ? [rb, ra] : [ra, rb], effort = r => r.tier ? ` (${r.tier})` : '';
+      return askRow('askbench', c.k, `<span>${esc(c.l)}${c.low ? ' <small>lower is better</small>' : ''}</span><span class="num"><b>${esc(show(w, c.k))}</b> <small>vs ${esc(show(l, c.k))}</small></span>`
+        + `<span class="num gap">${q.side === 2 ? '=' : (c.low ? '−' : '+') + esc(gapText(c, Math.abs(w[c.k] - l[c.k])))}</span>`,
+        ` data-a="${esc(ra.slug)}" data-b="${esc(rb.slug)}" title="${esc(`${win.family}${effort(w)} ${show(w, c.k)}, ${lose.family}${effort(l)} ${show(l, c.k)}${c.low ? ' · lower is better' : ''}. Click to chart it with both pinned`)}"`);
+    }).join('');
+    const facts = ['sub_cost', 'cost', 'time', 'speed'].filter(k => COL.has(k) && Number.isFinite(A[k]) && Number.isFinite(B[k])).map(k => {
+      const low = COL.get(k).low, first = low ? A[k] < B[k] : A[k] > B[k], cell = (r, on) => `<span class="num${on ? ' gap' : ''}">${esc(show(r, k))}</span>`;
+      return `<span>${esc(label(k))}</span>${cell(A, first && A[k] !== B[k])}${cell(B, !first && A[k] !== B[k])}`;
+    }).join('');
+    return `<div class="askhead"><b>${q.side === 2 ? `${esc(A.family)} and ${esc(B.family)} tie` : `${markIcon(win)}${esc(win.family)} beats ${esc(lose.family)}`} on ${list.length} of ${all.length}${topic ? ` · ${esc(topic)}` : ''}</b>`
+      + (where.length ? `<small>Mostly ${where.map(([t, n]) => `${esc(t)} ${n}`).join(' · ')}</small>` : '') + '</div>'
+      + `<span class="seg" role="group" aria-label="Who leads">${[A.family, B.family, 'Tied'].map((n, i) => `<button class="b" data-act="askside" data-id="${i}"${pressed(q.side === i)}>${esc(n)} <small>${sides[i].length}</small></button>`).join('')}</span>`
+      + `<div class="asklist" role="listbox">${lines || `<small>${all.length ? 'None.' : `No benchmark${topic ? ` for “${esc(topic)}”` : ''} has scores for both.`}</small>`}</div>`
+      + (facts ? `<div class="askfacts"><small>At their strongest effort</small><small class="num">${esc(A.family)}</small><small class="num">${esc(B.family)}</small>${facts}</div>` : '')
+      + '<small class="asknote">Each model\'s best published score at any effort. Widest lead first.</small>';
+  },
+};
+const answering = () => $('answer').matches(':popover-open');
+const askRows = () => [...$('answer').querySelectorAll('.askrow')];
+function point(i) {  // the row the arrow keys are on; the cursor itself stays in the box
+  const all = askRows();
+  cursor = all.length ? Math.max(-1, Math.min(all.length - 1, i)) : -1;
+  all.forEach((el, n) => { el.id = `ask${n}`; el.classList.toggle('at', n === cursor); setAttr(el, 'aria-selected', n === cursor); });
+  all[cursor]?.scrollIntoView({ block: 'nearest' });
+  if (cursor < 0) $('q').removeAttribute('aria-activedescendant'); else setAttr($('q'), 'aria-activedescendant', `ask${cursor}`);
 }
 function drawAnswer() {
-  const q = asked, box = $('answer');
-  if (q.seek) {
-    return put(box, `<div class="askhead"><b>Benchmarks and metrics</b></div><div class="asklist">`
-      + q.hits.slice(0, 12).map(c => `<button class="b askrow" data-act="seekbench" data-id="${esc(c.k)}" title="Chart it"><span>${esc(c.l)}</span><small>${esc(section(c))}</small><small class="num">${tallies.get(poolOf(c.k)).get(c.k) ?? ''}</small></button>`).join('') + '</div>'
-      + (q.named ? button('seekfilter', q.seek, `Show only the ${q.named} model${q.named > 1 ? 's' : ''} named “${esc(q.seek)}”`, ' title="Filter the models by these words instead"') : ''));
-  }
-  if (q.hint) {
-    const [one, two] = labs.slice(0, 2).map(([, theirs]) => theirs[0][1][0].family), say = [`Where does ${two} beat ${one}?`, `${one} vs ${two} in coding`];
-    return put(box, `<div class="askhead"><b>${q.unknown ? `No model called “${esc(q.unknown)}”` : q.same ? `Both names are ${esc(models.get(q.same)[0].family)}` : 'Ask where one model beats another'}</b></div>`
-      + say.map(t => button('ask', t, esc(t), ' title="Ask this"')).join(''));
-  }
-  const all = q.rows ??= faceOff(q.a, q.b, q.topic), sides = [all.filter(r => r.lead > 0), all.filter(r => r.lead < 0), all.filter(r => !r.lead)];
-  const [A, B] = [q.a, q.b].map(m => models.get(m)[0]), [win, lose] = q.side === 1 ? [B, A] : [A, B], list = sides[q.side];
-  const where = [...Map.groupBy(list, r => section(r.c))].map(([t, l]) => [t === 'Overview' || t === 'ECI' ? 'Indexes' : t, l.length]).sort((x, y) => y[1] - x[1]).slice(0, 3);
-  const lines = list.map(({ c, ra, rb }) => {
-    const [w, l] = q.side === 1 ? [rb, ra] : [ra, rb], effort = r => r.tier ? ` (${r.tier})` : '';
-    return `<button class="b askrow" data-act="askbench" data-id="${esc(c.k)}" data-a="${esc(ra.slug)}" data-b="${esc(rb.slug)}" title="${esc(`${win.family}${effort(w)} ${show(w, c.k)}, ${lose.family}${effort(l)} ${show(l, c.k)}${c.low ? ' · lower is better' : ''}. Click to chart it with both pinned`)}">`
-      + `<span>${esc(c.l)}${c.low ? ' <small>lower is better</small>' : ''}</span><span class="num"><b>${esc(show(w, c.k))}</b> <small>vs ${esc(show(l, c.k))}</small></span>`
-      + `<span class="num gap">${q.side === 2 ? '=' : (c.low ? '−' : '+') + esc(gapText(c, Math.abs(w[c.k] - l[c.k])))}</span></button>`;
-  }).join('');
-  const facts = ['sub_cost', 'cost', 'time', 'speed'].filter(k => COL.has(k) && Number.isFinite(A[k]) && Number.isFinite(B[k])).map(k => {
-    const low = COL.get(k).low, first = low ? A[k] < B[k] : A[k] > B[k], cell = (r, on) => `<span class="num${on ? ' gap' : ''}">${esc(show(r, k))}</span>`;
-    return `<span>${esc(label(k))}</span>${cell(A, first && A[k] !== B[k])}${cell(B, !first && A[k] !== B[k])}`;
-  }).join('');
-  put(box, `<div class="askhead"><b>${q.side === 2 ? `${esc(A.family)} and ${esc(B.family)} tie` : `${markIcon(win)}${esc(win.family)} beats ${esc(lose.family)}`} on ${list.length} of ${all.length}${q.topic ? ` in ${esc(q.topic)}` : ''}</b>`
-    + (where.length ? `<small>Mostly ${where.map(([t, n]) => `${esc(t)} ${n}`).join(' · ')}</small>` : '') + '</div>'
-    + `<span class="seg" role="group" aria-label="Who leads">${[A.family, B.family, 'Tied'].map((n, i) => `<button class="b" data-act="askside" data-id="${i}"${pressed(q.side === i)}>${esc(n)} <small>${sides[i].length}</small></button>`).join('')}</span>`
-    + `<div class="asklist">${lines || `<small>${all.length ? 'None.' : `No benchmark${q.topic ? ` about “${esc(q.topic)}”` : ''} has scores for both.`}</small>`}</div>`
-    + (facts ? `<div class="askfacts"><small>At their strongest effort</small><small class="num">${esc(A.family)}</small><small class="num">${esc(B.family)}</small>${facts}</div>` : '')
-    + '<small class="asknote">Each model\'s best published score at any effort. Widest lead first.</small>');
+  const q = asked ?? { kind: 'home' }, note = q.fixed ? `Showing <b>${esc(q.fixed)}</b>` : q.lost ? `Nothing here is called “${esc(q.lost)}”, so it is left out.` : '';
+  put($('answer'), (note ? `<small class="asknote">${note}</small>` : '') + VIEWS[q.kind](q));
+  point(['card', 'topic', 'duel'].includes(q.kind) ? 0 : -1);  // what Enter opens
 }
-const hideAnswer = () => { if ($('answer').matches(':popover-open')) $('answer').hidePopover(); };
-function ask(text) {  // true if the text is a question, which is then answered instead of filtering
-  const next = question(text) ?? seek(text);
-  if (!next || next.seek || !asked || next.a !== asked.a || next.b !== asked.b || next.topic !== asked.topic || next.hint) asked = next;
-  if (!asked && text.trim()) { hideAnswer(); return false; }
-  const whole = !!asked;
-  asked ??= { hint: true };
+const hideAnswer = () => { if (answering()) $('answer').hidePopover(); setAttr($('q'), 'aria-expanded', false); };
+function openAnswer() {
   drawAnswer();
-  if (!whole) asked = null;  // an empty box offers the examples, and is no question yet
-  if (!$('answer').matches(':popover-open')) $('answer').showPopover();
+  if (!answering()) $('answer').showPopover();
+  setAttr($('q'), 'aria-expanded', true);
   place($('answer'), $('q').getBoundingClientRect());
-  return whole;
 }
-$('q').addEventListener('focus', () => { if (!$('q').value || asked) ask($('q').value); });
+function ask(text) {  // reads the text, answers it under the box, and returns the filter it puts on the charts
+  const next = interpret(text), same = JSON.stringify([next.kind, next.a, next.b, next.words, next.model]);
+  if (picked && picked.text !== text.trim()) picked = null;
+  if (picked && next.model && next.model !== picked.model) { next.others = [next.model, ...next.others.filter(m => m !== picked.model)]; next.model = picked.model; }
+  if (asked && asked.same_ === same) Object.assign(next, { side: asked.side, all: asked.all, neutral: false });
+  next.same_ = same;
+  asked = next.kind === 'home' || next.kind === 'filter' ? null : next;
+  if (next.kind === 'filter') hideAnswer(); else openAnswer();
+  return next.q;
+}
+$('q').addEventListener('focus', () => ask($('q').value));
+$('q').addEventListener('click', () => { if (!answering()) ask($('q').value); });
 $('q').addEventListener('keydown', e => {
-  if (e.key === 'Enter' && asked) $('answer').querySelector('.askrow, [data-act="ask"]')?.click();
+  if (e.isComposing) return;
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
+    e.preventDefault();
+    if (!answering()) return ask($('q').value);
+    const n = askRows().length, down = e.key === 'ArrowDown';
+    point(down ? (cursor + 1) % n : (cursor <= 0 ? n : cursor) - 1);
+  }
+  if (e.key === 'Enter') {
+    const row = answering() && askRows()[cursor];
+    if (row) return row.click();
+    if (S.q) remember();
+    hideAnswer();
+    if (S.q) $('q').blur();
+  }
+  if (e.key === 'Tab') hideAnswer();
   if (e.key === 'Escape') {  // the browser's own clearing would count as typing, and bring the examples back
     e.preventDefault();
     asked = null;
+    if (!$('q').value) $('q').blur();
     $('q').value = '';
     hideAnswer();
     if (S.q) { S.q = ''; render(); }
   }
 });
+$('answer').addEventListener('pointermove', e => { const row = e.target.closest('.askrow'), i = row ? askRows().indexOf(row) : -1; if (i >= 0 && i !== cursor) { const { scrollTop } = row.parentElement; point(i); row.parentElement.scrollTop = scrollTop; } });
 document.addEventListener('pointerdown', e => { if (!e.target.closest('#answer, #q')) hideAnswer(); }, true);
+let askPins = [];  // the pins a search put on, which the next one takes off again
+function chartFor(k, slugs) {  // a benchmark large, with these models pinned and in sight whatever the filters were
+  const pool = poolOf(k), theirs = pool.filter(r => slugs.includes(r.slug)), on = [...new Set(theirs.map(r => r.model))];
+  const enough = x => x !== k && (slugs.length ? theirs.length === slugs.length && poolOf(x, k) === pool && theirs.every(r => Number.isFinite(number(r, x)))
+    : poolOf(x, k).filter(r => Number.isFinite(number(r, x)) && Number.isFinite(number(r, k))).length >= SPARSE);
+  Object.assign(S, { q: '', y: k, x: [S.x, DEFAULT.bx, 'cost', 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
+  if (!slugs.length) return;
+  for (const m of on) if (!modelShown(m)) setModel(m, true);
+  S.pins = [...new Set([...S.pins.filter(p => !askPins.includes(p)), ...slugs])];
+  askPins = slugs;
+  Object.assign(S, { bars: false, vert: false });
+  const free = { latest: false, recent: false, retired: true, open: '', reasoning: '', geo: [], ranges: {}, priced: false, apiOnly: false, mine: false };
+  const inSight = () => { const all = new Set(matches(false, poolOf(S.x, k)).map(r => r.slug)); return slugs.every(s => all.has(s)); };
+  for (const key in free) { if (inSight()) break; S[key] = free[key]; }  // a filter that hides what was asked for gives way
+}
 
 // ---- hiding models and labs ----
 const dropCompared = which => {
@@ -3449,6 +3719,7 @@ $('modelfind').addEventListener('keydown', e => {
 });
 // The panel's lists are drawn when it opens and kept current while it is open; closed, only its inputs follow the state.
 function drawPanel() {
+  if (asked && asked.q !== S.q) { asked = null; hideAnswer(); }  // the filter was changed elsewhere: Reset, Back, a saved view
   if (!asked) $('q').value = S.q;  // a question stays in the box
   $('bfind').value = S.find;
   document.querySelectorAll('[data-s]').forEach(el => el[el.type === 'checkbox' ? 'checked' : 'value'] = S[el.dataset.s]);
@@ -4204,25 +4475,25 @@ const ACTIONS = {  // returning false means nothing changed yet
   view: () => { Object.assign(S, { view: S.view === 'table' ? 'graphs' : 'table', expanded: false }); },
   pricebars: el => { S.priceBars = S.priceBars === el.dataset.id ? '' : el.dataset.id; },
   bars3: el => { S.bars3 = S.bars3 === el.dataset.id ? '' : el.dataset.id; },
-  ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ''; ask(el.dataset.id); },
-  seekbench: el => {  // on the horizontal metric in use where the benchmark has enough of it, else over time
-    const k = el.dataset.id, enough = x => x !== k && poolOf(x, k).filter(r => Number.isFinite(number(r, x)) && Number.isFinite(number(r, k))).length >= SPARSE;
-    Object.assign(S, { q: '', y: k, x: [S.x, DEFAULT.bx, 'released'].find(enough) ?? 'released', compare: {}, view: 'graphs', expanded: false, zoom: null });
+  ask: el => { $('q').value = el.dataset.id; $('q').focus(); S.q = ask(el.dataset.id); },
+  askmodel: el => { const { text } = el.dataset; picked = { text, model: el.dataset.id }; $('q').value = text; $('q').focus(); S.q = ask(text); },
+  askall: () => { asked.all = true; drawAnswer(); $('q').focus(); return false; },
+  askgrid: el => {  // every one of them, as small charts
+    const tab = categoryOf(asked.words);
+    remember();
+    Object.assign(S, { q: '', view: 'graphs', expanded: true, fam: '' }, tab ? { tab, find: '' } : { find: el.dataset.id });
+    scrollTab = tab || null;
     asked = null;
-    $('q').value = '';
-    $('q').blur();
     hideAnswer();
   },
+  forgetasks: () => { store.set('aa-asks', []); openAnswer(); $('q').focus(); return false; },
   seekfilter: el => { asked = null; S.q = el.dataset.id; hideAnswer(); },
   askside: el => { asked.side = +el.dataset.id; drawAnswer(); return false; },
-  askbench: el => {  // the benchmark large, with the two pinned, so the chart itself says the gap
-    const k = el.dataset.id, slugs = [el.dataset.a, el.dataset.b], pool = poolOf(k), two = pool.filter(r => slugs.includes(r.slug));
-    const both = x => x !== k && two.length === 2 && two.every(r => Number.isFinite(number(r, x)));
-    for (const m of [asked.a, asked.b]) if (!modelShown(m)) setModel(m, true);
-    Object.assign(S, { y: k, x: [S.x, DEFAULT.bx, 'released'].find(both) ?? S.x, pins: slugs, compare: {}, bars: false, vert: false, view: 'graphs', expanded: false, zoom: null });
-    const shown = new Set(matches(false, pool).map(r => r.slug));
-    if ((S.latest || S.recent) && !slugs.every(s => shown.has(s))) S.latest = S.recent = false;  // an older version was asked about
-    if (innerWidth <= 700) hideAnswer();
+  askbench: el => {
+    remember();
+    chartFor(el.dataset.id, [el.dataset.a, el.dataset.b].filter(Boolean));
+    asked.q = '';
+    if (asked.kind === 'topic' || innerWidth <= 700) { hideAnswer(); $('q').blur(); }  // a card stays, to go through its benchmarks one by one
   },
   tunerig: () => { panelTabNext = 'local'; $('panel').showPopover(); return false; },
   localon: () => { if (L.unset) detectRig(true); L.on = !L.on; saveLocal(); applyPlans(); drawLocal(); later(() => UX.flash($('localbtn'))); },
@@ -4446,7 +4717,7 @@ document.addEventListener('input', ({ target: t }) => {
     drawModels();  // the lab's tick follows its models', and theirs its
     return $('creators').querySelector(lab ? `[data-show-lab="${CSS.escape(d.showLab)}"]` : `[data-show-model="${CSS.escape(d.showModel)}"]`)?.focus();
   }
-  if (t.id === 'q') { const was = S.q; S.q = ask(t.value) ? '' : t.value; if (S.q === was) return; }
+  if (t.id === 'q') { const was = S.q; S.q = ask(t.value); if (S.q === was) return; }
   else if (t.id === 'bfind') Object.assign(S, { find: t.value, fam: '' }, t.value ? { view: 'graphs' } : {});  // the matches fill the one row
   else if (d.s) { S[d.s] = t.type === 'checkbox' ? t.checked : t.value; if (d.s === 'priced' && S.priced) S.apiOnly = false; }
   else if (d.range) S.ranges[d.range][d.side] = t.value;
@@ -4481,8 +4752,9 @@ document.addEventListener('keydown', e => {
     flushSave();
     return history.back();
   }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === 'k') { e.preventDefault(); return $('q').select(); }
   if (e.ctrlKey || e.metaKey || e.altKey || typing) return;
-  if (e.key === '/') { e.preventDefault(); $('q').focus(); }
+  if (e.key === '/') { e.preventDefault(); $('q').select(); }
   else if (e.key === 'g') { Object.assign(S, { view: 'graphs', expanded: false }); render(true); }
   else if (e.key === 't') { ACTIONS.view(); render(true); }
   else if (e.key === 'v') { setKind(KINDS[(KINDS.indexOf(kindNow()) + 1) % KINDS.length]); render(true); }
@@ -4754,6 +5026,10 @@ liveSpeedOn = !!store.get('aa-live-speeds');
 speedTier = ['std', 'fast', 'ultrafast'].includes(store.get('aa-speed-tier')) ? store.get('aa-speed-tier') : 'std';
 if (liveSpeedOn) loadLiveCache();
 applyPlans();
+if (S.q) {  // a link or a remembered view from when the box only filtered: a topic or a question in it is answered instead of hiding every model
+  const { kind, q } = interpret(S.q);
+  if (!['model', 'filter'].includes(kind)) { const text = S.q; $('q').value = text; S.q = q; later(() => { $('q').value = text; ask(text); }); }
+}
 drawPanel();
 render();
 syncLiveUi();
