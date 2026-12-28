@@ -575,7 +575,7 @@ section.scroll { padding: 2px 10px 8px }
 #toast { position: fixed; z-index: 6; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 6px 8px 6px 14px; background: var(--bg); border: 1px solid var(--accent); border-radius: 8px; box-shadow: 0 8px 30px #0007 }
 #toast .b { border: 1px solid var(--line); color: var(--accent); font-weight: 650 }
 /* Instant: the one switch (View → Animations, key m); it starts on when the system asks for reduced motion */
-:root[data-motion="instant"] { --fast: 0ms; --move: 0ms }
+:root[data-motion="instant"], :root[data-load="3"] { --fast: 0ms; --move: 0ms }
 :root[data-motion="instant"] *, :root[data-motion="instant"] ::before, :root[data-motion="instant"] ::after { animation: none !important }
 
 @media (hover: none) { :root { --h: 36px } .chip button, .drop { visibility: visible } #tabs .b { padding-block: 8px } }
@@ -737,7 +737,7 @@ section.scroll { padding: 2px 10px 8px }
     <div class="top"><span>Animation speed</span><input id="speednum" type="number" min="0.1" max="10" step="0.1" value="1" aria-label="Animation speed, times">×<button class="b reset" id="speedreset" type="button" title="Back to 1×">Reset</button></div>
     <input id="speedrange" type="range" min="-1" max="1" step="0.005" value="0" aria-label="Animation speed">
   </div>
-  <div id="blurrow" class="dial" title="How much what moves in a chart is blurred. 1×: what a very fast display would show an eye that stays still, faint where a thing is quick. Higher: longer, denser trails, easier to follow. 0: every frame sharp. Double-click the slider to reset">
+  <div id="blurrow" class="dial" title="How much what moves in a chart is blurred. 1×: what a very fast display would show an eye that stays still, faint where a thing is quick. Higher: longer, denser trails, easier to follow. 0: every frame sharp. It gives way by itself while the computer is too busy to keep up. Double-click the slider to reset">
     <div class="top"><span>Motion blur</span><input id="blurnum" type="number" min="0" max="4" step="0.1" value="1" aria-label="Motion blur, times">×<button class="b reset" id="blurreset" type="button" title="Back to 1×">Reset</button></div>
     <input id="blurrange" type="range" min="0" max="4" step="0.05" value="1" aria-label="Motion blur">
   </div>

@@ -54,6 +54,14 @@ Diagnostic passes (each changes what it measures, so each is its own run and non
 `floor.py` / `floor.html` is a page that only clears a canvas (what the browser costs before the page draws); `slices.py` / `slices.html` is the
 multi-slice blur pattern on its own, against slice count and size.
 
+## Under a load
+
+`lag_check.py` clicks, flings and scrubs while the machine is busy: software GL (`--load sw`, no lease), a heavy shader in another window (`burn`) or a processor
+slowed 6 times (`cpu`). It prints the frame rate, the blur passes and `done`: the time from the last input to the final, still picture, which is what lag feels like.
+
+    python -I perf/lag_check.py --builds base=http://127.0.0.1:8800,work=http://127.0.0.1:8801 --load sw
+    gpu run --perf -t benchhub-lag -- python -I perf/lag_check.py --builds ... --load none,burn,cpu
+
 ## Parity
 
     python -I perf/verify.py --a http://127.0.0.1:8800 --b http://127.0.0.1:8801 --only shots,glide,interact,studio

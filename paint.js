@@ -1,6 +1,6 @@
 // Draws the scenes Chart.draw builds on canvases, a frame at a time. Small thumbnails use Canvas2D (no extra
-// WebGL contexts); the large chart uses a unified linear-light multi-slice analytic WebGL2 engine (with Canvas2D
-// fallback), rendering exact infinite-Hz motion blur across lines, rotating/dashed curves, shapes, glows, rings,
+// WebGL contexts); the large chart uses a linear-light analytic WebGL2 engine (with Canvas2D
+// fallback): one pass a frame, straight on the canvas, each shader integrating its shape's own motion blur, across lines, rotating/dashed curves, shapes, glows, rings,
 // arrows, shadows, pill tags, badges, gridlines, ticks and text.
 //
 // Motion uses closed-form critically-damped 2D springs with full velocity carry-over across mid-flight
@@ -11,19 +11,49 @@ const Paint = (() => {
   // (0 off, 1 physical 1MHz-equivalent shutter, 2 and 4 lengthened trails).
   const timing = { fast: 40, move: 180, smooth: true, blur: 1, speed: 1, noGl: false };
 
-  // Measured display frame period (ms). Probed quietly at startup so the very first animation on a 120/240Hz
-  // display already knows the true refresh rate instead of assuming 60Hz.
-  let frameMs = 1000 / 60, lastTick = 0, measured = false;
+  // ---- Keeping up: the display's own period, and how far behind it the page is ----
+  // `frameMs` is the display's refresh period, which the blur's shutter is as long as. It is not how long our frames take: on a busy machine
+  // that made a late frame's trail longer, which took more passes to draw, which made the next frame later still. Lateness goes to `level` instead,
+  // and each level draws less:
+  //   0  everything      1  blur at most 1x, a sharp strip      2  no blur
+  //   3  no glides either: what was asked for is drawn in one frame
+  // It climbs after two late frames in a row (or one very late), so that a hitch changes nothing, and comes back a step at a time after a run of good ones; a step
+  // back that turns out too much makes the next try wait twice as long.
+  const DISPLAY_MAX = 1000 / 60, LATE = [0, 0, 27, 75];
+  const pace = { level: 0, prev: 0, last: 0, chained: false, good: 0, hold: 1, since: 0, eased: 0, ring: [], at: 0 };
+  let frameMs = DISPLAY_MAX;
+  const setLevel = (level, now) => {
+    if (level === pace.level || pace.fixed !== undefined && level !== pace.fixed) return;
+    if (level > pace.level) { if (now - pace.eased < 4000) pace.hold = Math.min(32, pace.hold * 2); } else pace.eased = now;
+    pace.level = level;
+    pace.good = 0;
+    pace.since = now;
+    document.documentElement.dataset.load = level;
+  };
+  // Every loop that draws calls this at the start of a frame, with the frame's own time, and `expect` when it has asked for another: only the time
+  // between two frames of an unbroken run says anything.
+  function beat(now) {
+    if (now === pace.last) return;
+    const d = now - pace.last, chained = pace.chained;
+    pace.last = now;
+    pace.chained = false;
+    if (!chained || document.hidden || d <= 2 || d > 5000) return;
+    pace.ring[pace.at++ % 24] = d;
+    if (pace.ring.length > 3) frameMs = Math.min(DISPLAY_MAX, [...pace.ring].sort((a, b) => a - b)[pace.ring.length >> 2]);  // the faster frames are the display's
+    const late = Math.max(Math.min(d, pace.prev), d > 150 ? LATE[2] + 1 : 0), level = late > LATE[3] ? 3 : late > LATE[2] ? 2 : late > Math.max(11, 2.2 * frameMs) ? 1 : 0;
+    pace.prev = d;
+    if (level > pace.level) setLevel(level, now);
+    else if (level < pace.level) { if (++pace.good >= 20 * pace.hold) setLevel(pace.level - 1, now); }
+    else pace.good = 0;
+    if (!pace.level && pace.good === 0 && now - pace.since > 60000) pace.hold = 1;
+  }
+  const expect = () => { pace.chained = true; };
+  // Without glides there are no runs of frames to judge by, so after a while the first thing that moves is a try at the level below.
+  const levelNow = now => { if (pace.level === 3 && now - pace.since > 2500 * pace.hold) { setLevel(2, now); pace.prev = 0; } return pace.level; };
+  const blurNow = () => !timing.smooth || pace.level > 1 ? 0 : pace.level ? Math.min(1, timing.blur) : timing.blur;
   {
-    let probeN = 0, probeLast = 0;
-    const probeHz = t => {
-      if (probeLast) {
-        const d = t - probeLast;
-        if (d > 2 && d < 50) { frameMs = measured ? frameMs * 0.5 + d * 0.5 : d; measured = true; }
-      }
-      probeLast = t;
-      if (++probeN < 6) requestAnimationFrame(probeHz);
-    };
+    let probeN = 0;
+    const probeHz = t => { beat(t); if (++probeN < 6) { expect(); requestAnimationFrame(probeHz); } };
     requestAnimationFrame(probeHz);
   }
 
@@ -807,6 +837,7 @@ const Paint = (() => {
       uniform vec2 u_res;
       uniform vec2 u_atlasSize;
       uniform vec3 u_bgLin;
+      uniform float u_fine;
       uniform sampler2D u_tex;
       flat in vec4 v_p; flat in vec4 v_uv; flat in vec4 v_ink; flat in vec2 v_meta;
       out vec4 o;
@@ -857,7 +888,7 @@ const Paint = (() => {
         if (u1 <= u0 + 1e-6) discard;
         float dt = u1 - u0;
         float dist = dt * L;
-        int M = clamp(int(ceil(dist * 2.0)), 1, 96);
+        int M = u_fine > 0.5 ? clamp(int(ceil(dist * 2.0)), 1, 96) : clamp(int(ceil(dist)), 2, 24);  // a sample a pixel along the path, and no more than a smear can show; an export takes all
         vec4 sum = vec4(0.0);
         float invM = 1.0 / float(M);
         for (int i = 0; i < 96; i++) {
@@ -1051,7 +1082,7 @@ const Paint = (() => {
       for (const p of programs) if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
       return programs;
     };
-    const CONTEXT = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' };
+    const CONTEXT = { alpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' };
     const compiled = new WeakMap();  // canvas -> its programs, started ahead of it being wanted
     let spare = null, taken = 0, waiting = new Map();  // the canvas being made ready, and what to do (by host) once it is
     function prepare() {
@@ -1151,6 +1182,7 @@ const Paint = (() => {
         const [sprVao, sprBuf] = mkInstVao(16, [[0, 4, 0], [1, 4, 16], [2, 4, 32], [3, 4, 48]]);
         const [rectVao, rectBuf] = mkInstVao(20, [[0, 4, 0], [1, 4, 16], [2, 4, 32], [3, 4, 48], [4, 4, 64]]);
 
+        const direct = !canvas._studio && !!gl.drawingBufferStorage;
         const emptyVao = gl.createVertexArray();
         gl.bindVertexArray(null);
 
@@ -1176,13 +1208,15 @@ const Paint = (() => {
 
         st = {
           gl, rw: 0, rh: 0, dashVer: -1,
-          slice: mkTarget(), accum: mkTarget(),
+          // The page's charts are drawn straight on the canvas, kept as sRGB so that the card itself blends them in linear light. An export, or a browser
+          // without such canvases, draws on a target of half floats first, which `resolve` then turns to sRGB.
+          direct, slice: direct ? { fbo: null } : mkTarget(), accum: direct ? null : mkTarget(),
           lineP, lineVao, lineBuf, lineCap: 0, lineArr: new Float32Array(256 * 18),
           lineU: loc(lineP, ['u_res', 'u_dpr', 'u_dash0[0]', 'u_dash1[0]']),
           dotP, dotVao, dotBuf, dotCap: 0, dotArr: new Float32Array(256 * 20),
           dotU: loc(dotP, ['u_res', 'u_dpr', 'u_bgLin', 'u_textLin']),
           sprP, sprVao, sprBuf, sprCap: 0, sprArr: new Float32Array(256 * 16),
-          sprU: loc(sprP, ['u_res', 'u_atlasSize', 'u_bgLin', 'u_tex']),
+          sprU: loc(sprP, ['u_res', 'u_atlasSize', 'u_bgLin', 'u_fine', 'u_tex']),
           rectP, rectVao, rectBuf, rectCap: 0, rectArr: new Float32Array(256 * 20),
           rectU: loc(rectP, ['u_res', 'u_dpr', 'u_textLin']),
           emptyVao,
@@ -1202,6 +1236,7 @@ const Paint = (() => {
       if (st.rw === w && st.rh === h) return;
       st.rw = w; st.rh = h;
       const gl = st.gl;
+      if (st.direct) return gl.drawingBufferStorage(gl.SRGB8_ALPHA8, w, h);
       for (const tgt of [st.slice, st.accum]) {
         gl.bindTexture(gl.TEXTURE_2D, tgt.tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
@@ -1307,6 +1342,7 @@ const Paint = (() => {
       gl.uniform2f(st.sprU.u_res, st.rw, st.rh);
       gl.uniform2f(st.sprU.u_atlasSize, st.atlas.size, st.atlas.size);
       gl.uniform3fv(st.sprU.u_bgLin, bgL);
+      gl.uniform1f(st.sprU.u_fine, st.direct ? 0 : 1);
       gl.uniform1i(st.sprU.u_tex, 0);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, st.atlas.tex);
@@ -1343,6 +1379,7 @@ const Paint = (() => {
     }
 
     function resolve(st, tex, S, bgL) {
+      if (st.direct) return;  // it is on the canvas already
       const gl = st.gl;
       gl.disable(gl.SCISSOR_TEST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1440,7 +1477,9 @@ const Paint = (() => {
   }
 
   // Build individual edges of a scene (frontier, pin chain, effort lines) for seamless edge-matched morphing
-  function edgesOf(scene) {
+  const edges = new WeakMap();  // a scene's lines never change once it is made
+  const edgesOf = scene => edges.get(scene) ?? edges.set(scene, makeEdges(scene)).get(scene);
+  function makeEdges(scene) {
     const map = new Map();
     if (scene.front && scene.frontIds) {
       for (let i = 1; i < scene.frontIds.length; i++) {
@@ -1481,7 +1520,7 @@ const Paint = (() => {
   function glide(host, before) {
     const canvas = host.firstElementChild;
     const scene = scenes.get(canvas);
-    if (!scene || !timing.smooth || !before || !scene.big) return;
+    if (!scene || !timing.smooth || !before || !scene.big || !host.firstElementChild._studio && levelNow(performance.now()) > 2) return;
     const run = runs.get(scene);
     const { scene: old, run: oldRun, t: oldT } = before;
     const w = scene.w, h = scene.h;
@@ -1947,7 +1986,7 @@ const Paint = (() => {
 
     let busy = false;
     let tHead = 0, tTail = 0, moving = ov ? (!ov.settled && run.moving) : run.moving;
-    const strength = timing.smooth ? timing.blur : 0;
+    const strength = blurNow();
     // Stabilized refresh period prevents shutter-length flicker on micro-jitter
     const shutterSec = ov ? Math.max(0, ov.shutterSec ?? 0) : (moving && strength > 0 ? (frameMs * strength * timing.speed) / 1000 : 0);
 
@@ -1962,7 +2001,7 @@ const Paint = (() => {
       tTail = Math.max(0, tHead - shutterSec);
       // Settle ONLY when the ENTIRE shutter tail has reached < 0.05px residual and all fades have finished!
       // On the exact settle frame, force moving=false & S=1 so the final frame on screen is 100% razor sharp!
-      const minSettle = 0.28;
+      const minSettle = pace.level > 2 ? 0 : 0.28;
       if (tTail >= minSettle) {
         moving = run.moving = false;
         run.ghostDots.length = run.ghostEdges.length = run.ghostGridX.length = run.ghostGridY.length = 0;
@@ -2033,12 +2072,14 @@ const Paint = (() => {
       }
     }
 
-    // ---- Choose Adaptive Temporal Slice Count ----
+    // ---- Passes ----
+    // On the page, one: every shape's shader integrates its own path from the shutter's opening to its close. An exported frame (`ov`) adds up many
+    // short ones, which also bends the trails with the springs.
     // Settled or blur=0 -> 1 pass. Moving -> scale slices with BOTH shutter duration and peak pixel travel so
     // each slice moves <= ~5px (eliminating co-moving dot/line occlusion scallops even on giant 60Hz scale warps!).
     const spanSec = moving ? tHead - tTail : 0;
     let maxMove = 0;
-    if (spanSec > 1e-4) {
+    if (ov && spanSec > 1e-4) {
       for (const d of scene.dots) {
         const ds = run.dots.get(d.slug);
         if (!ds || (!ds.sx && !ds.sy)) continue;
@@ -2047,9 +2088,13 @@ const Paint = (() => {
         const m = Math.hypot(dx, dy);
         if (m > maxMove) maxMove = m;
       }
+      for (const [lines, kept] of [[scene.gridX, run.gridX], [scene.gridY, run.gridY]]) for (const g of lines) {
+        const sp = kept.get(g.key)?.sp;
+        if (sp) maxMove = Math.max(maxMove, Math.abs(spVal(g.at, sp, tHead, W_POS) - spVal(g.at, sp, tTail, W_POS)));
+      }
     }
-    const maxS = ov ? 24 : (st.rw * st.rh > 2.5e6 ? 12 : 18);
-    const S = spanSec > 1e-4 ? clamp(Math.max(Math.ceil(spanSec / 0.0025), Math.ceil(maxMove / 5)), 4, maxS) : 1;
+    const maxS = 24;
+    const S = spanSec <= 1e-4 ? 1 : ov ? clamp(Math.max(Math.ceil(spanSec / 0.0025), Math.ceil(maxMove / 5)), 4, maxS) : 1;
 
     // Pre-build clip rect in WebGL bottom-up device pixels
     scene.bleeds ??= scene.dots.some(d => d.edge && d.edge[0] > 0);
@@ -2069,8 +2114,8 @@ const Paint = (() => {
     const dots = scene.dots, nDots = dots.length;
     const needTraj = (S + 1) * nDots * 4;
     if (st.dotTraj.length < needTraj) st.dotTraj = new Float32Array(Math.max(st.dotTraj.length * 2, needTraj));
-    const traj = st.dotTraj, tsBuf = st.tsBuf;
-    for (let s = 0; s <= S; s++) tsBuf[s] = S > 1 ? tTail + spanSec * (s / S) : tHead;
+    const traj = st.dotTraj, tsBuf = st.tsBuf, trail = spanSec > 1e-4;
+    for (let s = 0; s <= S; s++) tsBuf[s] = trail ? tTail + spanSec * (s / S) : tHead;
     for (let i = 0; i < nDots; i++) {
       const d = dots[i];
       d._idx = i;
@@ -2135,7 +2180,7 @@ const Paint = (() => {
 
     // ---- Render S Temporal Slices in Linear RGBA16F ----
     for (let sIdx = 0; sIdx < S; sIdx++) {
-      const s0 = sIdx, s1 = S > 1 ? sIdx + 1 : 0;
+      const s0 = sIdx, s1 = trail ? sIdx + 1 : 0;
       const t0s = tsBuf[s0], t1s = tsBuf[s1];
 
       gl.disable(gl.SCISSOR_TEST);
@@ -2978,7 +3023,7 @@ const Paint = (() => {
     }
     const prev = barScenes.get(canvas);
     let carried = null;
-    if (prev && prev.scene && timing.smooth && scene.sameMode && prev.scene.items.length && scene.items.length) {
+    if (prev && prev.scene && timing.smooth && levelNow(performance.now()) < 3 && scene.sameMode && prev.scene.items.length && scene.items.length) {
       const now = prev.moving && prev.last ? prev.last : performance.now();
       const oldT = prev.moving ? (prev.t0 !== null ? Math.max(0, (now - prev.t0) / 1000 * timing.speed) : 0) : 10;
       carried = carryBars(prev.scene, prev.items, oldT, scene, prev.ghosts);
@@ -3152,7 +3197,7 @@ const Paint = (() => {
 
     let busy = false;
     let tHead = 0, tTail = 0, moving = ov ? (!ov.settled && bs.moving) : bs.moving;
-    const strength = timing.smooth ? timing.blur : 0;
+    const strength = blurNow();
     const shutterSec = ov ? Math.max(0, ov.shutterSec ?? 0) : (moving && strength > 0 ? (frameMs * strength * timing.speed) / 1000 : 0);
 
     if (ov) {
@@ -3164,7 +3209,7 @@ const Paint = (() => {
       if (bs.t0 === null) bs.t0 = now - Math.min(frameMs * 0.5, 8);
       tHead = Math.max(0, (now - bs.t0) / 1000 * timing.speed);
       tTail = Math.max(0, tHead - shutterSec);
-      if (tTail >= 0.30) {
+      if (tTail >= (pace.level > 2 ? 0 : 0.30)) {
         moving = bs.moving = false;
         bs.ghosts.length = 0;
         for (const it of bs.items.values()) { it.s = null; it.born = false; }
@@ -3206,8 +3251,8 @@ const Paint = (() => {
     }
 
     const spanSec = moving ? tHead - tTail : 0;
-    const maxS = st.rw * st.rh > 2.5e6 ? 12 : 16;
-    const S = spanSec > 1e-4 && maxMove > 0.25 ? clamp(Math.max(Math.ceil(spanSec / 0.0025), Math.ceil(maxMove / 5)), 4, maxS) : 1;
+    const trail = spanSec > 1e-4, maxS = st.rw * st.rh > 2.5e6 ? 12 : 16;
+    const S = spanSec <= 1e-4 || maxMove <= 0.25 ? 1 : ov ? clamp(Math.max(Math.ceil(spanSec / 0.0025), Math.ceil(maxMove / 5)), 4, maxS) : 1;
 
     if (S > 1) {
       gl.disable(gl.SCISSOR_TEST);
@@ -3237,8 +3282,8 @@ const Paint = (() => {
     };
 
     for (let sIdx = 0; sIdx < S; sIdx++) {
-      const t0s = S > 1 ? tTail + spanSec * (sIdx / S) : tHead;
-      const t1s = S > 1 ? tTail + spanSec * ((sIdx + 1) / S) : tHead;
+      const t0s = trail ? tTail + spanSec * (sIdx / S) : tHead;
+      const t1s = trail ? tTail + spanSec * ((sIdx + 1) / S) : tHead;
 
       gl.disable(gl.SCISSOR_TEST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, st.slice.fbo);
@@ -3373,6 +3418,7 @@ const Paint = (() => {
     GL.resolve(st, S > 1 ? st.accum.tex : st.slice.tex, S, bgL);
     bs.dirty = false;
     bs.busy = busy;
+    if (trace.on) trace.frames.push({ t: now, shutter: spanSec * 1000, slices: S, ms: performance.now() - began, moving });
     stats.painted++;
     stats.ms += performance.now() - began;
     return busy;
@@ -3475,34 +3521,31 @@ const Paint = (() => {
   function tick(now) {
     raf = 0;
     stats.frames++;
-    if (lastTick) {
-      const d = now - lastTick;
-      if (d > 2 && d < 50) { frameMs = measured ? frameMs + (d - frameMs) * 0.25 : d; measured = true; }
-    }
-    lastTick = now;
+    beat(now);
     const started = performance.now();
-    let again = false;
+    let again = false, gliding = false;
     for (const [canvas, bs] of barScenes) {
       if (canvas._studio) continue;
       if (!canvas.isConnected) { barScenes.delete(canvas); continue; }
       if (!bs.dirty && !bs.busy) continue;
       if (canvas._gl) paintBarsGL(canvas, bs, now); else paintBars2D(canvas, bs, now);
-      again ||= bs.busy;
+      again ||= gliding ||= bs.busy;
       if (canvas._gl && !bs.busy && !bs.moving && !bs.warmed) { bs.warmed = true; warmBars(bs.scene, () => barScenes.get(canvas) === bs); }
     }
     for (const big of [true, false]) for (const [canvas, scene] of scenes) {
       if (canvas._studio) continue;
       if (!canvas.isConnected) { scenes.delete(canvas); watcher.unobserve(canvas); continue; }
       if (scene.big !== big || !scene.visible || (!scene.dirty && !scene.busy)) continue;
-      if (!big && performance.now() - started > BUDGET) { again = true; continue; }
+      if (!big && (gliding && pace.level || performance.now() - started > BUDGET)) { again = true; continue; }  // late: the large chart gets there first
       if (canvas._gl) paintGL(canvas, scene, now); else paint2D(canvas, scene, now);
       again ||= scene.busy;
+      if (big) gliding ||= scene.busy;
       if (big && !scene.busy && !scene.warmed && !scene.empty) {
         scene.warmed = true;
         warm(canvas, scene, colours(), night.matches, devicePixelRatio || 1);
       }
     }
-    if (again) wake();
+    if (again) { expect(); wake(); }
   }
 
   // ---- Deterministic Offline & Studio Rendering API (uses exact native BenchHub springs!) ----
@@ -3564,5 +3607,5 @@ const Paint = (() => {
     },
   };
 
-  return { mount, mountBars, warmBars: (scene, wanted) => { skin(night.matches); warmBars(scene, wanted, true); }, scrollBars, hoverBar, barAt, AA, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, studio };
+  return { mount, mountBars, warmBars: (scene, wanted) => { skin(night.matches); warmBars(scene, wanted, true); }, scrollBars, hoverBar, barAt, AA, places, glide, hot, lit, preview, refresh, timing, stats, trace, ease, frameMs: () => frameMs, beat, expect, level: fix => { if (fix !== undefined) { pace.fixed = fix; setLevel(fix, performance.now()); } return pace.level; }, studio };
 })();

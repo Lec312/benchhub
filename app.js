@@ -2116,7 +2116,7 @@ function stepShelfChase() {
   shelfChase = 0;
   if (scrubbing || shelfTargetIdx < 0 || !tileBoxes?.length) return stopShelfChase();
   const boxes = tileBoxes;
-  if (shelfPeekIdx < 0 || shelfPeekIdx >= boxes.length) {
+  if (shelfPeekIdx < 0 || shelfPeekIdx >= boxes.length || Paint.level() > 1) {  // behind, one a frame would go on long after the strip has stopped
     shelfPeekIdx = shelfTargetIdx;
   } else if (shelfPeekIdx !== shelfTargetIdx) {
     const dir = Math.sign(shelfTargetIdx - shelfPeekIdx);
@@ -2197,9 +2197,13 @@ $('shelf').addEventListener('scroll', drawArrows, { passive: true });
 // since it is measured from where the strip is, frame by frame; a strip at rest, or moving under about a pixel a frame, is left sharp.
 {
   const shelf = $('shelf'), std = $('shelfblurstd');
-  let at = shelf.scrollLeft, spun = false, watching = 0, shown = '';
-  const frame = () => {
-    const now = shelf.scrollLeft, dx = Math.abs(now - at), strength = UX.smooth() ? Paint.timing.blur : 0;
+  let at = shelf.scrollLeft, spun = false, watching = 0, shown = '', then = 0;
+  const frame = time => {
+    Paint.beat(time);
+    // a late frame moves the strip further, but its trail stays what it is on time; behind at all, the strip is left sharp, since the filter redraws all of it
+    const now = shelf.scrollLeft, dx = Math.abs(now - at) * Math.min(1, 1000 / 60 / Math.max(1, time - then)), strength = UX.smooth() && !Paint.level() ? Paint.timing.blur : 0;
+    then = time;
+    if (dx) Paint.expect();
     at = now;
     const sigma = Math.min(40, (dx * strength) / Math.sqrt(12));
     if (sigma >= 0.35) {
@@ -2264,7 +2268,7 @@ function scroller(box, { axis = 'y', stops, notch = 3, cache = true, onwheel, wh
   // few px; it ends when it is within half a px and slow, and yields the moment anything else moves the box.
   const run = now => {
     if (Math.abs(box[prop] - put) > 2) { stop(); return; }
-    const dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000)), d = pos - goal, W = GLIDE_W * Paint.timing.speed, e = Math.exp(-W * dt), k = vel + W * d;
+    const dt = Math.min(0.5, Math.max(0.0005, (now - last) / 1000)), d = pos - goal, W = GLIDE_W * Paint.timing.speed, e = Math.exp(-W * dt), k = vel + W * d;
     pos = goal + (d + k * dt) * e;
     vel = (vel - W * k * dt) * e;
     last = now;
@@ -2439,7 +2443,7 @@ const chartScrub = (() => {
     raf = 0; vel = 0; shownIdx = shownRaw = -1; scrubbing = false;
   };
   const tick = now => {
-    const dt = Math.min(0.05, Math.max(0.0005, (now - last) / 1000));
+    const dt = Math.min(0.5, Math.max(0.0005, (now - last) / 1000));
     const d = pos - goal, W = 28 * Paint.timing.speed, e = Math.exp(-W * dt), k = vel + W * d;
     pos = goal + (d + k * dt) * e;
     vel = (vel - W * k * dt) * e;
@@ -2447,7 +2451,8 @@ const chartScrub = (() => {
     const want = Math.round(pos);
     if (want !== shownRaw) {
       // Step strictly 1 benchmark per rendered frame -> NEVER skips a single benchmark at any fling speed!
-      scrubTo(shownRaw + Math.sign(want - shownRaw));
+      // (behind, it goes to where the wheel is by now: one a frame would go on for seconds after the hand has stopped)
+      scrubTo(Paint.level() > 1 ? want : shownRaw + Math.sign(want - shownRaw));
     }
     const target = Math.round(goal);
     if (Math.abs(pos - goal) < 0.02 && Math.abs(vel) < 0.35 && shownRaw === target) {
