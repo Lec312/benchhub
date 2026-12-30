@@ -368,7 +368,7 @@ const DEFAULT = {
   apiOnly: false,  // only the models priced at API rates (no plan of their lab near the price chosen); `priced` is the opposite, Sub only; neither is both
   labs: [], labsOnly: false, hidden: [],  // `labs` are the hidden ones, or with labsOnly the only ones shown
   ranges: {}, plans: {}, pins: [], tier: 200,  // `tier`: the monthly price a plan is picked near on every lab (20, 100 or 200: $200 is the default), or 0 (Top) for each lab's dearest up to $200
-  x: 'sub_cost', y: 'ii', xscale: 'lin', yscale: 'lin', thscale: 'log', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe; `thscale` is the time horizon's own, on either axis
+  x: 'sub_cost', y: 'ii', xscale: 'toe', yscale: 'lin', thscale: 'log', zoom: null, frontier: true, labels: true, lines: true, trim: true,  // scale: lin, log or toe (across, toe: its tail has room to place and name the models sold only at API rates, which on lin pile up unnamed at the edge); `thscale` is the time horizon's own, on either axis
   bars: false,  // the large chart as bars, sorted by the vertical metric, instead of dots
   vert: false,  // the bars stand up, left to right, instead of lying in a list (only with bars)
   priceBars: 'x',  // standing bars: a second set over them in the same column: 'x' follows the horizontal metric, or a fixed 'sub_cost', 'cost' or 'speed'; '' for none
@@ -447,8 +447,8 @@ const changes = () => Object.fromEntries(Object.entries(S).filter(([k, v]) => JS
 // The remembered view is numbered. When a default changes that browsing carries people away from, a view
 // remembered from before takes the new one, once. A link is what its sender saw, so it is left as it is.
 // Under each number, what a view remembered from before it gives up.
-const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'], 13: ['latest'], 14: ['allBench'] };
-const VIEW = 14;
+const NEW_DEFAULTS = { 3: ['x', 'y', 'bx', 'zoom', 'tab'], 4: ['xlog', 'ylog'], 5: ['x', 'y'], 6: ['x', 'y'], 7: ['x', 'y', 'tab'], 8: ['x', 'y', 'tab'], 9: ['trim'], 10: ['tier'], 11: ['priced', 'apiOnly', 'tier', 'trim', 'xscale', 'yscale'], 12: ['lines'], 13: ['latest'], 14: ['allBench'], 15: ['xscale', 'priced', 'apiOnly'] };
+const VIEW = 15;
 function remembered() {
   const last = store.get('aa-last');
   if (last) for (const [since, keys] of Object.entries(NEW_DEFAULTS))
